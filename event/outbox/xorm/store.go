@@ -202,9 +202,15 @@ func (s *Store) Fail(ctx context.Context, lease outbox.Lease, cause string) erro
 }
 
 // RetryFailed implements outbox.Store.
-func (s *Store) RetryFailed(ctx context.Context, at time.Time) (int, error) {
-	return s.affected(ctx, fmt.Sprintf("UPDATE `%s` SET status = ?, next_attempt_at = ?, updated_at = ? WHERE status = ?", s.table),
-		int(outbox.StatusPending), micros(at), now(), int(outbox.StatusFailed))
+func (s *Store) RetryFailed(ctx context.Context, handlers []string, at time.Time) (int, error) {
+	if len(handlers) == 0 {
+		return 0, nil
+	}
+	placeholders, handlerArgs := in(handlers)
+	return s.affected(ctx, fmt.Sprintf(
+		"UPDATE `%s` SET status = ?, next_attempt_at = ?, updated_at = ? WHERE status = ? AND handler IN (%s)",
+		s.table, placeholders),
+		append([]any{int(outbox.StatusPending), micros(at), now(), int(outbox.StatusFailed)}, handlerArgs...)...)
 }
 
 // Skip implements outbox.Store.
