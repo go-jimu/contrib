@@ -41,8 +41,8 @@ github.com/ebitengine/purego v0.10.1/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLA
 github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/fsnotify/fsnotify v1.4.7/go.mod h1:jwhsz4b93w/PPRr/qN1Yymfu8t87LnFCMoQvtojpjFo=
-github.com/go-jimu/components v0.12.14-0.20261204141912-31c9397a8fbe h1:8lIClazjCC2f3d8XgWeQFc2XiysEg8M0ajL9KMrw3sY=
-github.com/go-jimu/components v0.12.14-0.20261204141912-31c9397a8fbe/go.mod h1:jIO0QAupdnNHvsPH3TsXVM3OWEuvFrHxl5EJfTbcHgg=
+github.com/go-jimu/components v0.12.14 h1:mvQPl8484uJQ0RPXsHFeUqeTARLc/xnWYNVO6A53dAw=
+github.com/go-jimu/components v0.12.14/go.mod h1:jIO0QAupdnNHvsPH3TsXVM3OWEuvFrHxl5EJfTbcHgg=
 github.com/go-jimu/contrib/transaction/xorm v0.5.5 h1:454lwQ1WqSghiGlMXhlP5bXjBhcP0IoJQ/XJ7mC9u6I=
 github.com/go-jimu/contrib/transaction/xorm v0.5.5/go.mod h1:vVjTZYakbOaotHwnbDQVlHFPrOlh52j/9u1Jxzw9hEg=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
