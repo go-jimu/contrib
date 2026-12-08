@@ -37,8 +37,12 @@
 //
 // # Transactions
 //
-// Insert writes in ctx's transaction and returns
-// transaction.ErrNoTransaction outside one. Claim runs in a transaction of
-// its own. Every other method joins ctx's transaction when there is one, as
-// outbox.MarkDone needs of Advance, and otherwise autocommits.
+// Insert writes in ctx's transaction, which must be one of the DB's
+// database; CheckTransaction returns the error Insert would get, and writes
+// nothing: transaction.ErrNoTransaction outside a transaction,
+// transaction.ErrForeignTransaction in another database's, and
+// transaction.ErrTransactionDone on a ctx kept past its transaction.
+// Claim runs in a transaction of its own. Every other method joins ctx's
+// transaction when there is one, as outbox.MarkDone needs of Advance, and
+// otherwise autocommits.
 package xorm

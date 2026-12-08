@@ -33,8 +33,8 @@ github.com/ebitengine/purego v0.10.1 h1:dewVBCBT2GaMu1SrNTYxQhgQBethzfhiwvZiLGP/
 github.com/ebitengine/purego v0.10.1/go.mod h1:iIjxzd6CiRiOG0UyXP+V1+jWqUXVjPKLAI0mRfJZTmQ=
 github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeORc=
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
-github.com/go-jimu/components v1.0.2 h1:d4iJNK38K+sC3m33AmR2Q+SngOF/XKAxGOkapjwVPPg=
-github.com/go-jimu/components v1.0.2/go.mod h1:9v1t8FjLkgogB580OGk81OJLCi/1S7LUrbd0Z80hbLQ=
+github.com/go-jimu/components v1.0.5-0.20261208150503-26a0d541877f h1:cjWD959XpvEynKmEQO8v/bwVIsrma5KMI2uqd+Qmsuw=
+github.com/go-jimu/components v1.0.5-0.20261208150503-26a0d541877f/go.mod h1:9v1t8FjLkgogB580OGk81OJLCi/1S7LUrbd0Z80hbLQ=
 github.com/go-jimu/contrib/transaction/pgx v1.0.0 h1:JFaHlVqx3m9nzZ/VGYznxZrGq8SLDUPMVjpADDouf+U=
 github.com/go-jimu/contrib/transaction/pgx v1.0.0/go.mod h1:EOCZQ1wAoIfRf5tMadTSky4lVpARHJxGdJamhIFLPiU=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=

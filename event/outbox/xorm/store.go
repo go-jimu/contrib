@@ -126,6 +126,13 @@ type storedEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// CheckTransaction implements outbox.Store: it resolves the session Insert
+// writes through, and writes nothing. See "Transactions".
+func (s *Store) CheckTransaction(ctx context.Context) error {
+	_, err := s.db.TxSession(ctx)
+	return err
+}
+
 // Insert implements outbox.Store. See "Transactions".
 func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 	session, err := s.db.TxSession(ctx)

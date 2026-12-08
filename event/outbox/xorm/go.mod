@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/event/outbox/xorm
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.2
+	github.com/go-jimu/components v1.0.5-0.20261208150503-26a0d541877f
 	github.com/go-jimu/contrib/transaction/xorm v1.0.0
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/testcontainers/testcontainers-go v0.45.0
