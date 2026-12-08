@@ -95,6 +95,10 @@ var (
 	ErrNonRetryable = errors.New("non-retryable failure")
 	// ErrRecoverFailed wraps an error returned by the Recoverer.
 	ErrRecoverFailed = errors.New("recover failed")
+	// ErrUnreachable wraps the error of reaching the brokers before Run
+	// serves. Run returns it, so a lifecycle supervisor's Start fails; see
+	// Readiness in the package documentation.
+	ErrUnreachable = errors.New("kafka brokers unreachable")
 	// ErrCommitFailed wraps an offset commit failure. Run returns it.
 	ErrCommitFailed = errors.New("commit failed")
 	// ErrHandlerPanic matches a *PanicError: a handler panicked and the

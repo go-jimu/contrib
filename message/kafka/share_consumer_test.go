@@ -28,10 +28,19 @@ type fakeShareClient struct {
 	// polled receives the ctx of the first poll, so a test can wait for
 	// Run's stop.
 	polled chan context.Context
+	// ping, when set, answers Ping; nil reaches a broker at once.
+	ping func(context.Context) error
 	// acks and lastPolled check that every record of a poll is acknowledged
 	// before the next poll: the real client auto-accepts the rest.
 	acks       *ackRecorder
 	lastPolled []*kgo.Record
+}
+
+func (f *fakeShareClient) Ping(ctx context.Context) error {
+	if f.ping != nil {
+		return f.ping(ctx)
+	}
+	return nil
 }
 
 func (f *fakeShareClient) PollRecords(ctx context.Context, maxRecords int) kgo.Fetches {
@@ -340,7 +349,7 @@ func TestShareConsumerShutdownReleasesAndFlushes(t *testing.T) {
 		case "p0-o0":
 			return nil
 		case "p0-o1":
-			h.cancel()
+			forceStop(t, h.consumer)
 			return ctx.Err()
 		}
 		t.Errorf("%s was handled after shutdown", msg.ID())

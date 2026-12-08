@@ -19,6 +19,7 @@ import (
 )
 
 type pollClient interface {
+	Ping(context.Context) error
 	PollRecords(context.Context, int) kgo.Fetches
 	CommitRecords(context.Context, ...*kgo.Record) error
 	SetOffsets(map[string]map[int32]kgo.EpochOffset)
@@ -29,9 +30,9 @@ type pollClient interface {
 }
 
 // Consumer consumes a consumer group, keeping each partition in order, and
-// commits offsets. It implements message.Subscriber and lifecycle.Runner. See
-// Consumer failures, Recoverer, and Consumer offsets and rebalances in the
-// package documentation.
+// commits offsets. It implements message.Subscriber, lifecycle.Runner, and
+// lifecycle.Readier. See Consumer failures, Recoverer, and Consumer offsets
+// and rebalances in the package documentation.
 type Consumer struct {
 	dispatcher
 
@@ -50,6 +51,7 @@ type Consumer struct {
 var (
 	_ message.Subscriber = (*Consumer)(nil)
 	_ lifecycle.Runner   = (*Consumer)(nil)
+	_ lifecycle.Readier  = (*Consumer)(nil)
 )
 
 type topicPartition struct {
@@ -162,13 +164,14 @@ func (c *Consumer) Close() {
 	}
 }
 
-// Run consumes batches until Shutdown stops it or ctx ends, then returns
-// nil; ending ctx forces the stop. It returns an error when the consumer
-// cannot continue: ErrNilClient, lifecycle.ErrAlreadyRunning, a poll error
-// that stops it, an error matching ErrCommitFailed, or one matching
+// Run reaches a broker, then consumes batches until Shutdown or the end of
+// ctx drains it, and returns nil. It returns an error when the consumer
+// cannot continue: ErrNilClient, lifecycle.ErrAlreadyRunning, an error
+// matching ErrUnreachable when no broker answers before it serves, a poll
+// error that stops it, an error matching ErrCommitFailed, or one matching
 // ErrStopped when the FailurePolicy chose FailureActionStop. Call Run from
-// one goroutine only, and once per client. See Consumer offsets and
-// rebalances, Poll errors, and Shutdown in the package documentation.
+// one goroutine only, and once per client. See Readiness, Consumer offsets
+// and rebalances, Poll errors, and Shutdown in the package documentation.
 func (c *Consumer) Run(ctx context.Context) error {
 	if c.client == nil {
 		return ErrNilClient
@@ -181,6 +184,12 @@ func (c *Consumer) Run(ctx context.Context) error {
 		return err
 	}
 	defer end()
+	if serving, err := c.setUp(stop, c.client, &c.gate); !serving {
+		if err != nil {
+			c.log.LogAttrs(ctx, slog.LevelError, "kafka consumer stopped", logging.Error(err))
+		}
+		return err
+	}
 	timers := newResumeTracker(c.cfg.afterFunc)
 	defer timers.stopAll()
 	c.log.LogAttrs(ctx, slog.LevelInfo, "kafka consumer started")
@@ -259,6 +268,13 @@ func (t *resumeTracker) stopAll() {
 // the package documentation.
 func (c *Consumer) Shutdown(ctx context.Context) error {
 	return c.gate.Shutdown(ctx)
+}
+
+// Ready implements lifecycle.Readier: it returns a channel closed once Run
+// has reached a broker and starts polling. See Readiness in the package
+// documentation.
+func (c *Consumer) Ready() <-chan struct{} {
+	return c.gate.Ready()
 }
 
 // pollOnce handles one poll and reports whether stop has ended. ctx, the
@@ -503,7 +519,7 @@ func (c *Consumer) processRecord(ctx context.Context, tp topicPartition, record 
 		attempt = head.attempts + 1
 	}
 	startedAt := time.Now()
-	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, "consume", attempt))
+	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, actionConsume, attempt))
 	consumeEnded := false
 	defer func() {
 		if !consumeEnded {
@@ -527,7 +543,7 @@ func (c *Consumer) processRecord(ctx context.Context, tp topicPartition, record 
 		return recordOutcome{kind: outcomeDone}
 	}
 
-	// Once the stop is forced, by Run's ctx or Shutdown's ending, leave the
+	// Once the stop is forced, by Shutdown's ctx ending, leave the
 	// record undecided and uncommitted so Kafka redelivers it: the failure
 	// may stem from the ended ctx. A failure during a graceful Shutdown is
 	// decided as usual.
@@ -589,7 +605,7 @@ func (c *Consumer) observeRecover(ctx, rctx context.Context, record *kgo.Record,
 		return recordOutcome{kind: outcomeDone}
 	}
 	startedAt := time.Now()
-	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, "recover", head.recoverAttempts+1))
+	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, actionRecover, head.recoverAttempts+1))
 	ended := false
 	defer func() {
 		if !ended {

@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"time"
 
+	"github.com/go-jimu/components/lifecycle"
 	"github.com/go-jimu/components/logging"
 	"github.com/go-jimu/components/message"
 	"github.com/go-jimu/components/observe"
@@ -55,11 +56,26 @@ func (d *dispatcher) recordContext(ctx context.Context, record *kgo.Record) cont
 	return ctx
 }
 
+// Actions of the operations this package observes, under
+// observe.ComponentMessage so that a tracer names their fields as the
+// message logs do. See WithObserver.
+const (
+	actionPublish = "publish"
+	actionConsume = "consume"
+	actionRecover = "recover"
+)
+
+// recordOperation describes the consume or recover operation of record.
+// Consuming continues the producer's trace across the broker, so it is
+// RoleConsumer; recovering a dropped record is internal work.
 func (d *dispatcher) recordOperation(record *kgo.Record, action string, attempt int) observe.Operation {
 	op := observe.Operation{
-		Component: "message.kafka",
+		Component: observe.ComponentMessage,
 		Action:    action,
 		Attempt:   attempt,
+	}
+	if action == actionConsume {
+		op.Role = observe.RoleConsumer
 	}
 	if record == nil {
 		return op
@@ -74,6 +90,26 @@ func (d *dispatcher) recordOperation(record *kgo.Record, action string, attempt 
 		}
 	}
 	return op
+}
+
+// pinger reaches the brokers; *kgo.Client implements it.
+type pinger interface {
+	Ping(context.Context) error
+}
+
+// setUp reaches a broker on stop, Run's stop ctx, and then marks gate ready,
+// so a lifecycle supervisor's Start fails when no broker answers. It returns
+// false with a nil error when stop ended first: Run drains without having
+// served. See Readiness in the package documentation.
+func (d *dispatcher) setUp(stop context.Context, client pinger, gate *lifecycle.Gate) (bool, error) {
+	if err := client.Ping(stop); err != nil {
+		if stop.Err() != nil {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	gate.MarkReady()
+	return true, nil
 }
 
 func outcomeForFinalFailure(err error, fallback observe.Outcome) observe.Outcome {

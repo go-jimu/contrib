@@ -67,8 +67,9 @@ func (p *publisher) Publish(ctx context.Context, msg message.Message) (err error
 		topic = record.Topic
 	}
 	obsCtx, end := observe.Start(ctx, p.cfg.observer, observe.Operation{
-		Component: "message.kafka",
-		Action:    "publish",
+		Component: observe.ComponentMessage,
+		Action:    actionPublish,
+		Role:      observe.RoleProducer,
 		Kind:      string(msg.Kind()),
 		Key:       msg.Key(),
 		ID:        msg.ID(),

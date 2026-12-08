@@ -1,6 +1,7 @@
 // Package kafka implements github.com/go-jimu/components/message on Kafka
 // with franz-go: NewPublisher returns a message.Publisher, and Consumer and
-// ShareConsumer are each a message.Subscriber and lifecycle.Runner.
+// ShareConsumer are each a message.Subscriber, lifecycle.Runner, and
+// lifecycle.Readier.
 //
 // # Choosing a consumer
 //
@@ -35,8 +36,12 @@
 //     message.Subscriber to the bounded contexts. Before Run starts, each
 //     registers a payload factory for every Kind it consumes and subscribes
 //     its handlers.
-//  4. Start Run on its own goroutine, with a ctx that stays live until the
-//     process is done with the consumer.
+//  4. Supervise the consumer as a lifecycle.Runner, such as with
+//     lifecycle.Group.AddRunner or lifecycle.Adapt: Start returns once Run
+//     has reached a broker, and fails with Run's error when none answers
+//     (see Readiness). Without a supervisor, start Run on its own goroutine
+//     with a ctx that stays live until the process is done with the
+//     consumer.
 //  5. Shut down: call Shutdown with the shutdown deadline, wait for Run to
 //     return, then close the client after every publisher sharing it has
 //     stopped. Close closes it when WithCloseClient(true) was set. A client
@@ -96,9 +101,10 @@
 // concurrent use and quick to return.
 //
 // Handlers receive a ctx with the values of Run's ctx, bounded by
-// WithHandlerTimeout when set. It ends when that timeout does, when Run's ctx
-// ends, or when Shutdown's ctx ends; a graceful Shutdown alone does not end
-// it, so the running handlers finish their work (see Shutdown). Return
+// WithHandlerTimeout when set. It ends when that timeout does or when
+// Shutdown's ctx ends; a graceful stop, by Shutdown or by the end of Run's
+// ctx, does not end it, so the running handlers finish their work (see
+// Shutdown). Return
 // promptly when ctx ends: a handler past its timeout fails with
 // ErrHandlerTimeout and the consumer moves on, while a goroutine that ignores
 // ctx keeps running alongside the retry of its record. When the stop is
@@ -115,9 +121,20 @@
 //		return trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(r.Context))
 //	})
 //
-// WithObserver notifies an observe.Observer around publish, consume, and
-// recover operations for provider-neutral tracing and metrics. The package
-// itself does not depend on OpenTelemetry.
+// WithObserver notifies an observe.Observer around each operation, for
+// provider-neutral tracing and metrics. Operations have Component
+// observe.ComponentMessage, so an Observer names their fields as the logs
+// do (message_kind, message_id, message_key), and Queue is the topic:
+//
+//	Action   Role      Kind  Key         ID          Queue  Attempt
+//	publish  producer  yes   record key  message ID  yes
+//	consume  consumer  yes   record key  message ID  yes    yes
+//	recover            yes   record key  message ID  yes    yes
+//
+// consume spans a record's decoding and handlers, continuing the trace
+// WithPropagator extracted; recover spans one Recoverer call. A handler
+// wrapped with message.Observing adds a "handle" operation inside consume.
+// The package itself does not depend on OpenTelemetry.
 //
 // # Consumer failures
 //
@@ -214,6 +231,17 @@
 // within the lock. Set share.auto.offset.reset to earliest on the group to
 // consume records that predate it.
 //
+// # Readiness
+//
+// Run first reaches a broker with kgo.Client.Ping, on a ctx that Shutdown
+// ends, and only then polls. Ready, which implements lifecycle.Readier,
+// closes once the ping succeeded, so a lifecycle supervisor's Start returns
+// only then. When no broker answers, Run returns an error matching
+// ErrUnreachable and the supervisor's Start fails with it, before the
+// components after the consumer start. A Shutdown during the ping makes Run
+// return nil. The ping checks connectivity only: joining the group and
+// receiving partitions happen later, in the background of the polls.
+//
 // # Poll errors
 //
 // Each poll error is observed at StagePoll. Data loss (*kgo.ErrDataLoss) and a
@@ -243,12 +271,13 @@
 //     timeout; without WithHandlerTimeout, a handler that ignores ctx holds
 //     Run indefinitely.
 //
-// Ending Run's ctx forces the stop at once, as an expired Shutdown does.
-// Shutdown before Run makes Run return nil without polling; Shutdown after
-// Run returned, and a second Shutdown, return nil once Run has returned. The
-// ended ctx is not observed as a poll failure. Commits and acknowledgement
-// flushes run on a ctx detached from Run's, bounded by a timeout, so a
-// forced stop still completes them.
+// Ending Run's ctx starts the same graceful stop as Shutdown, without a
+// deadline: only Shutdown's ctx forces it. Shutdown before Run makes Run
+// return nil without polling; Shutdown after Run returned, and a second
+// Shutdown, return nil once Run has returned. The ended ctx is not observed
+// as a poll failure. Commits and acknowledgement flushes run on a ctx
+// detached from Run's, bounded by a timeout, so a forced stop still
+// completes them.
 //
 // Size the deadline to cover the handlers: with WithHandlerTimeout set,
 // Shutdown's ctx should outlast it, or a running handler is canceled before

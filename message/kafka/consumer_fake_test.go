@@ -32,6 +32,8 @@ type fakeConsumerClient struct {
 	// polled receives the ctx of the first poll, so a test can wait for
 	// Run's stop.
 	polled chan context.Context
+	// ping, when set, answers Ping; nil reaches a broker at once.
+	ping func(context.Context) error
 
 	pollCount     int
 	pollMax       []int
@@ -47,6 +49,13 @@ func (f *fakeConsumerClient) event(e string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.events = append(f.events, e)
+}
+
+func (f *fakeConsumerClient) Ping(ctx context.Context) error {
+	if f.ping != nil {
+		return f.ping(ctx)
+	}
+	return nil
 }
 
 func (f *fakeConsumerClient) PollRecords(ctx context.Context, maxRecords int) kgo.Fetches {

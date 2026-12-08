@@ -103,7 +103,8 @@ func TestPublisherPropagatorAndObserver(t *testing.T) {
 	}
 
 	ops := obs.all()
-	if len(ops) != 1 || ops[0].op.Component != "message.kafka" || ops[0].op.Action != "publish" ||
+	if len(ops) != 1 || ops[0].op.Component != observe.ComponentMessage || ops[0].op.Action != "publish" ||
+		ops[0].op.Role != observe.RoleProducer ||
 		ops[0].op.Kind != string(testKind) || ops[0].op.ID != "msg-1" ||
 		ops[0].op.Queue != string(testKind) || ops[0].res.Outcome != observe.OutcomeSuccess {
 		t.Fatalf("observed publish = %+v", ops)
@@ -174,7 +175,8 @@ func TestConsumerPropagatorAndObserverOutcomes(t *testing.T) {
 			if len(ops) != 1 {
 				t.Fatalf("observed count = %d, want 1", len(ops))
 			}
-			if ops[0].op.Component != "message.kafka" || ops[0].op.Action != "consume" ||
+			if ops[0].op.Component != observe.ComponentMessage || ops[0].op.Action != "consume" ||
+				ops[0].op.Role != observe.RoleConsumer ||
 				ops[0].op.Kind != string(testKind) || ops[0].op.Queue != testTopic || ops[0].op.Attempt != 1 {
 				t.Fatalf("op = %+v", ops[0].op)
 			}
@@ -281,7 +283,7 @@ func TestConsumerObservesFirstRecoverAttempt(t *testing.T) {
 	if ops[0].op.Action != "consume" || ops[0].res.Outcome != observe.OutcomeDropped || !ops[0].res.Final {
 		t.Fatalf("ops[0] = %+v, want consume dropped final", ops[0])
 	}
-	if ops[1].op.Action != "recover" || ops[1].op.Attempt != 1 || ops[1].res.Outcome != observe.OutcomeSuccess {
+	if ops[1].op.Action != "recover" || ops[1].op.Role != observe.RoleInternal || ops[1].op.Attempt != 1 || ops[1].res.Outcome != observe.OutcomeSuccess {
 		t.Fatalf("ops[1] = %+v, want recover attempt 1 success", ops[1])
 	}
 }

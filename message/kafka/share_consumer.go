@@ -64,6 +64,7 @@ func ReleaseOrRejectPolicy() ShareFailurePolicy {
 }
 
 type shareClient interface {
+	Ping(context.Context) error
 	PollRecords(context.Context, int) kgo.Fetches
 	FlushAcks(context.Context) error
 	Close()
@@ -71,8 +72,8 @@ type shareClient interface {
 
 // ShareConsumer consumes a share group (KIP-932, Kafka 4.2+) in no particular
 // order and acknowledges each record to the broker, which owns retries and
-// dead letters. It implements message.Subscriber and lifecycle.Runner. See
-// Share groups in the package documentation.
+// dead letters. It implements message.Subscriber, lifecycle.Runner, and
+// lifecycle.Readier. See Share groups in the package documentation.
 type ShareConsumer struct {
 	dispatcher
 
@@ -90,6 +91,7 @@ type ShareConsumer struct {
 var (
 	_ message.Subscriber = (*ShareConsumer)(nil)
 	_ lifecycle.Runner   = (*ShareConsumer)(nil)
+	_ lifecycle.Readier  = (*ShareConsumer)(nil)
 )
 
 // shareLockMargin is how long before its acquisition deadline a record is
@@ -163,11 +165,13 @@ func (c *ShareConsumer) Close() {
 	}
 }
 
-// Run consumes batches until Shutdown stops it or ctx ends, then returns
-// nil; ending ctx forces the stop. It returns an error when the consumer
-// cannot continue: ErrNilClient, lifecycle.ErrAlreadyRunning, or a poll error
-// that stops it. Call Run from one goroutine only, and once per client. See
-// Share groups, Poll errors, and Shutdown in the package documentation.
+// Run reaches a broker, then consumes batches until Shutdown or the end of
+// ctx drains it, and returns nil. It returns an error when the consumer
+// cannot continue: ErrNilClient, lifecycle.ErrAlreadyRunning, an error
+// matching ErrUnreachable when no broker answers before it serves, or a poll
+// error that stops it. Call Run from one goroutine only, and once per
+// client. See Readiness, Share groups, Poll errors, and Shutdown in the
+// package documentation.
 func (c *ShareConsumer) Run(ctx context.Context) error {
 	if c.client == nil {
 		return ErrNilClient
@@ -180,6 +184,12 @@ func (c *ShareConsumer) Run(ctx context.Context) error {
 		return err
 	}
 	defer end()
+	if serving, err := c.setUp(stop, c.client, &c.gate); !serving {
+		if err != nil {
+			c.log.LogAttrs(ctx, slog.LevelError, "kafka share consumer stopped", logging.Error(err))
+		}
+		return err
+	}
 	c.log.LogAttrs(ctx, slog.LevelInfo, "kafka share consumer started")
 	err = c.run(stop, ctx)
 	c.flush(ctx)
@@ -199,6 +209,13 @@ func (c *ShareConsumer) Run(ctx context.Context) error {
 // the package documentation.
 func (c *ShareConsumer) Shutdown(ctx context.Context) error {
 	return c.gate.Shutdown(ctx)
+}
+
+// Ready implements lifecycle.Readier: it returns a channel closed once Run
+// has reached a broker and starts polling. See Readiness in the package
+// documentation.
+func (c *ShareConsumer) Ready() <-chan struct{} {
+	return c.gate.Ready()
 }
 
 // run polls until stop ends; ctx, the force ctx, bounds the handlers.
@@ -253,7 +270,7 @@ func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) k
 	rctx := c.recordContext(ctx, record)
 	startedAt := time.Now()
 	attempt := int(c.deliveryCount(record))
-	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, "consume", attempt))
+	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, actionConsume, attempt))
 	ended := false
 	defer func() {
 		if !ended {

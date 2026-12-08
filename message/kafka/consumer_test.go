@@ -568,9 +568,9 @@ func TestConsumerHandlerTimeout(t *testing.T) {
 	}
 }
 
-// Intent (A14): a handler cut short by shutdown is not a failure: the policy
-// and observer are skipped and the record stays uncommitted for redelivery,
-// with or without a handler timeout.
+// Intent (A14): a handler cut short by a forced stop is not a failure: the
+// policy and observer are skipped and the record stays uncommitted for
+// redelivery, with or without a handler timeout.
 func TestConsumerShutdownDuringHandlerLeavesRecord(t *testing.T) {
 	for _, timeout := range []time.Duration{0, time.Minute} {
 		t.Run(timeout.String(), func(t *testing.T) {
@@ -582,7 +582,7 @@ func TestConsumerShutdownDuringHandlerLeavesRecord(t *testing.T) {
 			h := newHarness(t, policy, WithHandlerTimeout(timeout))
 			h.queue(fetchOf(testRecord(t, h.consumer.cfg, 0, 0)))
 			h.subscribe(func(ctx context.Context, _ message.Message) error {
-				h.cancel()
+				forceStop(t, h.consumer)
 				<-ctx.Done()
 				return ctx.Err()
 			})
