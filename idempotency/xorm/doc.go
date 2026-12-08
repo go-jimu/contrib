@@ -12,7 +12,20 @@
 //	guard, err := idempotency.New(store, idempotency.WithTransactor(db.Manager()))
 //
 // Wrap transactional write use cases with idempotency.DoWithin or
-// guard.ExecuteWithin; see "Usage" and "Leases" in package idempotency.
+// guard.ExecuteWithin at the use case boundary, on a ctx in no transaction:
+// they return transaction.ErrNested otherwise. See "Usage", "Leases", and
+// "Transactions" in package idempotency.
+//
+// # Transactions
+//
+// Acquire, Release, and Purge run on transaction.Detach(ctx): called with a
+// ctx in a transaction, they commit on their own connection, and keep ctx's
+// values (the trace, the logger), deadline, and cancellation. The Guard
+// already detaches before calling them; the Store detaches again so that a
+// direct caller gets the same contract. As "Independent work" in package
+// transaction warns, the caller's transaction must not hold the row of the
+// same scope and key, or the detached statement waits for it until
+// innodb_lock_wait_timeout. Complete joins ctx's transaction.
 //
 // # Table
 //

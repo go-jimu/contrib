@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 	xormio "xorm.io/xorm"
+	"xorm.io/xorm/contexts"
 )
 
 const integrationMySQLImage = "mysql:8.4"
@@ -201,8 +203,38 @@ func TestIntegrationGuardDoWithinCommitsAndReplaysInMySQL(t *testing.T) {
 	}
 }
 
-func TestIntegrationAcquireReleasePurgeIgnoreCallerTransaction(t *testing.T) {
-	store, db, _ := newStore(t)
+type callerKey struct{}
+
+// valueHook records the callerKey value of every statement's ctx.
+type valueHook struct {
+	mu   sync.Mutex
+	seen []any
+}
+
+func (h *valueHook) BeforeProcess(c *contexts.ContextHook) (context.Context, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.seen = append(h.seen, c.Ctx.Value(callerKey{}))
+	return c.Ctx, nil
+}
+
+func (*valueHook) AfterProcess(*contexts.ContextHook) error { return nil }
+
+func (h *valueHook) reset() []any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	seen := h.seen
+	h.seen = nil
+	return seen
+}
+
+// The conformance suite checks that Acquire, Release, and Purge commit outside
+// a caller's transaction; this checks that they keep the caller's ctx values,
+// such as a trace, on the statements they run there.
+func TestIntegrationDetachedStatementsKeepCallerValues(t *testing.T) {
+	store, db, engine := newStore(t)
+	hook := &valueHook{}
+	engine.AddHook(hook)
 	now := time.Now().Truncate(time.Millisecond)
 	req := idempotency.AcquireRequest{
 		Scope:       "scope.detached",
@@ -213,24 +245,33 @@ func TestIntegrationAcquireReleasePurgeIgnoreCallerTransaction(t *testing.T) {
 		LeaseUntil:  now.Add(time.Minute),
 		ExpiresAt:   now.Add(time.Hour),
 	}
+	ctx := context.WithValue(t.Context(), callerKey{}, "caller")
 
-	// Acquire, Release, and Purge must succeed even when called with a ctx
-	// carrying an active transaction of db (running outside that transaction).
-	err := db.Manager().Within(t.Context(), func(txCtx context.Context) error {
+	err := db.Manager().Within(ctx, func(txCtx context.Context) error {
+		hook.reset()
 		res, err := store.Acquire(txCtx, req)
 		if err != nil || res.Outcome != idempotency.AcquireNew {
-			return fmt.Errorf("Acquire inside caller tx = (%+v, %v)", res, err)
+			return fmt.Errorf("Acquire = (%+v, %v)", res, err)
 		}
 		if err := store.Release(txCtx, res.Lease); err != nil {
-			return fmt.Errorf("Release inside caller tx = %v", err)
+			return fmt.Errorf("Release = %v", err)
 		}
 		if _, err := store.Purge(txCtx, now.Add(2*time.Hour)); err != nil {
-			return fmt.Errorf("Purge inside caller tx = %v", err)
+			return fmt.Errorf("Purge = %v", err)
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("Within = %v, want nil", err)
+	}
+	seen := hook.reset()
+	if len(seen) == 0 {
+		t.Fatal("hook saw no statement")
+	}
+	for i, v := range seen {
+		if v != "caller" {
+			t.Fatalf("statement %d ran with callerKey %v, want the caller's value", i, v)
+		}
 	}
 }
 

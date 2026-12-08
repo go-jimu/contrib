@@ -108,8 +108,9 @@ type row struct {
 
 const columns = "scope, idem_key, fingerprint, status, response, owner, attempt, lease_until, created_at, updated_at, expires_at"
 
-// Acquire implements idempotency.Store, always running outside any caller
-// transaction on ctx. See the package documentation for the locking strategy.
+// Acquire implements idempotency.Store on transaction.Detach(ctx), so it
+// commits outside any caller transaction while keeping ctx's values, deadline,
+// and cancellation. See the package documentation for the locking strategy.
 func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (idempotency.AcquireResult, error) {
 	if req.Scope == "" {
 		return idempotency.AcquireResult{}, idempotency.ErrEmptyScope
@@ -118,8 +119,7 @@ func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (id
 		return idempotency.AcquireResult{}, idempotency.ErrEmptyKey
 	}
 
-	detached, cancel := s.detachedContext(ctx)
-	defer cancel()
+	detached := transaction.Detach(ctx)
 
 	nowUs := micros(req.Now)
 	leaseUntilUs := micros(req.LeaseUntil)
@@ -357,13 +357,10 @@ func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response 
 	return nil
 }
 
-// Release implements idempotency.Store, always running outside any caller
-// transaction on ctx, and deletes an in-progress record fenced by lease.
+// Release implements idempotency.Store on transaction.Detach(ctx), like
+// Acquire, and deletes an in-progress record fenced by lease.
 func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
-	detached, cancel := s.detachedContext(ctx)
-	defer cancel()
-
-	session, err := s.db.Session(detached)
+	session, err := s.db.Session(transaction.Detach(ctx))
 	if err != nil {
 		return err
 	}
@@ -388,13 +385,11 @@ func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
 	return nil
 }
 
-// Purge implements idempotency.Store, always running outside any caller
-// transaction on ctx, deleting expired records in batches while preserving
-// active unexpired leases.
+// Purge implements idempotency.Store on transaction.Detach(ctx), like
+// Acquire, deleting expired records in batches while preserving active
+// unexpired leases.
 func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
-	detached, cancel := s.detachedContext(ctx)
-	defer cancel()
-
+	detached := transaction.Detach(ctx)
 	query := fmt.Sprintf(
 		"DELETE FROM `%s` WHERE expires_at <> 0 AND expires_at < ? "+
 			"AND NOT (status = ? AND lease_until >= ?) LIMIT %d",
@@ -416,43 +411,6 @@ func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
 		if err != nil || n < purgeBatch {
 			return total, err
 		}
-	}
-}
-
-// detachedContext preserves ctx as-is when no transaction scope is present (so
-// trace spans and other context values flow through unchanged). When ctx carries
-// a transaction scope, it returns a context inheriting ctx's deadline and
-// cancellation without the transaction scope so Acquire, Release, and Purge
-// execute on the Store's own connection pool.
-func (s *Store) detachedContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		return context.Background(), func() {}
-	}
-	if _, err := s.db.Manager().Current(ctx); errors.Is(err, transaction.ErrNoTransaction) {
-		return ctx, func() {}
-	}
-	base := context.Background()
-	var deadlineCancel context.CancelFunc
-	if deadline, ok := ctx.Deadline(); ok {
-		base, deadlineCancel = context.WithDeadline(base, deadline)
-	}
-	detached, cancel := context.WithCancelCause(base)
-	cleanup := func() {
-		cancel(nil)
-		if deadlineCancel != nil {
-			deadlineCancel()
-		}
-	}
-	if ctx.Err() != nil {
-		cancel(context.Cause(ctx))
-		return detached, cleanup
-	}
-	stop := context.AfterFunc(ctx, func() {
-		cancel(context.Cause(ctx))
-	})
-	return detached, func() {
-		stop()
-		cleanup()
 	}
 }
 

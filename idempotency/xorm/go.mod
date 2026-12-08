@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/idempotency/xorm
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.0
+	github.com/go-jimu/components v1.0.1
 	github.com/go-jimu/contrib/transaction/xorm v0.5.10
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/testcontainers/testcontainers-go v0.45.0
