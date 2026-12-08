@@ -20,8 +20,10 @@
 // BIGINT Unix microseconds, so the DSN's parseTime and loc settings do not
 // affect them, and 0 means unset.
 //
-// Record uses INSERT IGNORE on the primary key (consumer, message_id) and
-// checks RowsAffected: a duplicate returns inbox.ErrDuplicate without
-// aborting the active transaction, and concurrent transactions serialize on
-// InnoDB's primary key record lock.
+// Record inserts on the primary key (consumer, message_id) and maps MySQL
+// duplicate-key error 1062 to inbox.ErrDuplicate while preserving strict-mode
+// errors (such as data too long) and leaving the active InnoDB transaction
+// committable. Concurrent transactions serialize on InnoDB's primary key
+// record lock. The table uses utf8mb4_0900_bin collation so case- and
+// accent-differing keys never collide.
 package xorm

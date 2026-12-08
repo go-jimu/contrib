@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -387,5 +388,62 @@ func TestIntegrationHandlerWritesOnce(t *testing.T) {
 	defer handler.mu.Unlock()
 	if handler.attempts["o-1"] != 2 || handler.attempts["o-2"] != 2 {
 		t.Fatalf("attempts %v, want two per order: one rolled back, one committed", handler.attempts)
+	}
+}
+
+func TestIntegrationBinaryCollationAndLargeErrorTruncation(t *testing.T) {
+	store, db, _ := newStore(t)
+	now := time.Now().Truncate(time.Millisecond)
+
+	err := db.Manager().Within(t.Context(), func(txCtx context.Context) error {
+		return store.Insert(txCtx, []outbox.Record{
+			{
+				ID: "rec-upper", Handler: "OrderProjector",
+				Events: []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte(`{}`)}},
+				Status: outbox.StatusPending, CreatedAt: now, UpdatedAt: now, NextAttemptAt: now,
+			},
+			{
+				ID: "rec-lower", Handler: "orderprojector",
+				Events: []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte(`{}`)}},
+				Status: outbox.StatusPending, CreatedAt: now, UpdatedAt: now, NextAttemptAt: now,
+			},
+		})
+	})
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+
+	// Claiming only "OrderProjector" must not claim "orderprojector".
+	claimed, err := store.Claim(t.Context(), outbox.ClaimRequest{
+		Handlers: []string{"OrderProjector"}, Owner: "relay-A", Limit: 10,
+		Now: now, LeaseUntil: now.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != "rec-upper" {
+		t.Fatalf("Claim returned %+v, want only rec-upper", claimed)
+	}
+
+	// Calling Advance twice back-to-back with same progress must never falsely return ErrLeaseLost.
+	lease := outbox.Lease{RecordID: claimed[0].ID, Owner: "relay-A", Attempt: claimed[0].Attempts}
+	if err := store.Advance(t.Context(), lease, 1); err != nil {
+		t.Fatalf("first Advance: %v", err)
+	}
+	if err := store.Advance(t.Context(), lease, 1); err != nil {
+		t.Fatalf("second same-progress Advance: %v", err)
+	}
+
+	// Oversized cause (> 64 KiB) must succeed without MySQL 1406.
+	hugeCause := strings.Repeat("错", 30000) // 90,000 bytes UTF-8
+	if err := store.Fail(t.Context(), lease, hugeCause); err != nil {
+		t.Fatalf("Fail with huge cause: %v", err)
+	}
+	failed, err := store.Failed(t.Context(), 10)
+	if err != nil || len(failed) != 1 {
+		t.Fatalf("Failed = (%d, %v), want 1 record", len(failed), err)
+	}
+	if len(failed[0].LastError) > 65535 {
+		t.Fatalf("LastError length = %d, want <= 65535", len(failed[0].LastError))
 	}
 }

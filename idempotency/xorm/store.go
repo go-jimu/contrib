@@ -10,6 +10,7 @@ import (
 	"github.com/go-jimu/components/idempotency"
 	"github.com/go-jimu/components/transaction"
 	jimuxorm "github.com/go-jimu/contrib/transaction/xorm"
+	"github.com/go-sql-driver/mysql"
 )
 
 // DefaultTable is the table a Store uses without WithTable.
@@ -19,9 +20,13 @@ const DefaultTable = "idempotency_records"
 // holds locks briefly.
 const purgeBatch = 1000
 
-const maxAcquireRetries = 8
+const (
+	maxAcquireRetries = 8
+	mysqlErrDupEntry  = 1062
+	mysqlErrDeadlock  = 1213
+)
 
-var tableName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
 // Store is an idempotency.Store in a MySQL table of db; see the package
 // documentation. Its methods are safe for concurrent use.
@@ -74,7 +79,7 @@ func (s *Store) Schema() string {
   expires_at  BIGINT       NOT NULL,
   PRIMARY KEY (scope, idem_key),
   KEY idx_expires_at (expires_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`, s.table)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`, s.table)
 }
 
 // CreateTable creates the Store's table when it does not exist.
@@ -113,7 +118,7 @@ func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (id
 		return idempotency.AcquireResult{}, idempotency.ErrEmptyKey
 	}
 
-	detached, cancel := detachedContext(ctx)
+	detached, cancel := s.detachedContext(ctx)
 	defer cancel()
 
 	nowUs := micros(req.Now)
@@ -121,13 +126,16 @@ func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (id
 	expiresAtUs := micros(req.ExpiresAt)
 
 	for range maxAcquireRetries {
-		// Step 1: autocommit INSERT IGNORE. Taking the fresh-key path without
-		// an open SELECT ... FOR UPDATE transaction prevents InnoDB gap-lock
-		// and S->X lock upgrade deadlocks under concurrent acquires.
+		// Step 1: autocommit INSERT. Taking the fresh-key path without an open
+		// SELECT ... FOR UPDATE transaction prevents InnoDB gap-lock and
+		// S->X lock upgrade deadlocks under concurrent acquires.
 		inserted, insertedRow, err := s.tryInsert(detached, req, nowUs, leaseUntilUs, expiresAtUs)
 		if err != nil {
-			if jimuxorm.IsMySQLConflict(err) && detached.Err() == nil {
+			if isMySQLDeadlock(err) && detached.Err() == nil {
 				continue
+			}
+			if jimuxorm.IsMySQLConflict(err) && !errors.Is(err, transaction.ErrConflict) {
+				return idempotency.AcquireResult{}, errors.Join(transaction.ErrConflict, err)
 			}
 			return idempotency.AcquireResult{}, err
 		}
@@ -149,7 +157,7 @@ func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (id
 		// transaction and evaluate state transitions.
 		res, retryAcquire, err := s.acquireExisting(detached, req, nowUs, leaseUntilUs, expiresAtUs)
 		if err != nil {
-			if errors.Is(err, transaction.ErrConflict) && detached.Err() == nil {
+			if isMySQLDeadlock(err) && detached.Err() == nil {
 				continue
 			}
 			return idempotency.AcquireResult{}, err
@@ -169,23 +177,18 @@ func (s *Store) tryInsert(ctx context.Context, req idempotency.AcquireRequest, n
 	}
 	updatedUs := now()
 	query := fmt.Sprintf(
-		"INSERT IGNORE INTO `%s` (%s) VALUES (?, ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?)",
+		"INSERT INTO `%s` (%s) VALUES (?, ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?)",
 		s.table, columns,
 	)
-	result, err := session.Exec(
+	if _, err := session.Exec(
 		query,
 		req.Scope, req.Key, req.Fingerprint, int(idempotency.StatusInProgress),
 		req.Owner, leaseUntilUs, nowUs, updatedUs, expiresAtUs,
-	)
-	if err != nil {
+	); err != nil {
+		if isMySQLDuplicate(err) {
+			return false, row{}, nil
+		}
 		return false, row{}, err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return false, row{}, err
-	}
-	if n == 0 {
-		return false, row{}, nil
 	}
 	return true, row{
 		Scope:       req.Scope,
@@ -357,7 +360,7 @@ func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response 
 // Release implements idempotency.Store, always running outside any caller
 // transaction on ctx, and deletes an in-progress record fenced by lease.
 func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
-	detached, cancel := detachedContext(ctx)
+	detached, cancel := s.detachedContext(ctx)
 	defer cancel()
 
 	session, err := s.db.Session(detached)
@@ -389,7 +392,7 @@ func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
 // transaction on ctx, deleting expired records in batches while preserving
 // active unexpired leases.
 func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
-	detached, cancel := detachedContext(ctx)
+	detached, cancel := s.detachedContext(ctx)
 	defer cancel()
 
 	query := fmt.Sprintf(
@@ -416,12 +419,17 @@ func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
 	}
 }
 
-// detachedContext inherits ctx's deadline and cancellation while stripping any
-// transaction scope carried in ctx's values, so Acquire, Release, and Purge
-// always execute on the Store's own connection pool outside caller transactions.
-func detachedContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// detachedContext preserves ctx as-is when no transaction scope is present (so
+// trace spans and other context values flow through unchanged). When ctx carries
+// a transaction scope, it returns a context inheriting ctx's deadline and
+// cancellation without the transaction scope so Acquire, Release, and Purge
+// execute on the Store's own connection pool.
+func (s *Store) detachedContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		return context.Background(), func() {}
+	}
+	if _, err := s.db.Manager().Current(ctx); errors.Is(err, transaction.ErrNoTransaction) {
+		return ctx, func() {}
 	}
 	base := context.Background()
 	var deadlineCancel context.CancelFunc
@@ -446,6 +454,16 @@ func detachedContext(ctx context.Context) (context.Context, context.CancelFunc) 
 		stop()
 		cleanup()
 	}
+}
+
+func isMySQLDuplicate(err error) bool {
+	mysqlErr, ok := errors.AsType[*mysql.MySQLError](err)
+	return ok && mysqlErr.Number == mysqlErrDupEntry
+}
+
+func isMySQLDeadlock(err error) bool {
+	mysqlErr, ok := errors.AsType[*mysql.MySQLError](err)
+	return ok && mysqlErr.Number == mysqlErrDeadlock
 }
 
 func fromRow(r row) idempotency.Record {

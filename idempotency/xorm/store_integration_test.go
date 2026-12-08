@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,5 +231,42 @@ func TestIntegrationAcquireReleasePurgeIgnoreCallerTransaction(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Within = %v, want nil", err)
+	}
+}
+
+func TestIntegrationCaseSensitivityAndStrictOverflow(t *testing.T) {
+	store, _, _ := newStore(t)
+	now := time.Now().Truncate(time.Millisecond)
+
+	// Case-differing keys and owners must not collide.
+	resUpper, err := store.Acquire(t.Context(), idempotency.AcquireRequest{
+		Scope: "ScopeA", Key: "KeyAbC", Fingerprint: "fp-1", Owner: "Pod-A",
+		Now: now, LeaseUntil: now.Add(time.Minute), ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil || resUpper.Outcome != idempotency.AcquireNew {
+		t.Fatalf("Acquire KeyAbC = (%+v, %v), want AcquireNew", resUpper, err)
+	}
+	resLower, err := store.Acquire(t.Context(), idempotency.AcquireRequest{
+		Scope: "ScopeA", Key: "keyabc", Fingerprint: "fp-2", Owner: "pod-a",
+		Now: now, LeaseUntil: now.Add(time.Minute), ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil || resLower.Outcome != idempotency.AcquireNew {
+		t.Fatalf("Acquire keyabc = (%+v, %v), want AcquireNew (no case collision)", resLower, err)
+	}
+
+	// Wrong-case owner must not satisfy Complete lease fencing.
+	wrongOwner := resUpper.Lease
+	wrongOwner.Owner = "pod-a"
+	if err := store.Complete(t.Context(), wrongOwner, []byte("bad"), now.Add(time.Hour)); !errors.Is(err, idempotency.ErrLeaseLost) {
+		t.Fatalf("Complete with wrong-case owner = %v, want ErrLeaseLost", err)
+	}
+
+	// Overlong key must fail directly with storage error (no silent truncation).
+	_, err = store.Acquire(t.Context(), idempotency.AcquireRequest{
+		Scope: "ScopeA", Key: strings.Repeat("k", 200), Fingerprint: "fp-3", Owner: "Pod-A",
+		Now: now, LeaseUntil: now.Add(time.Minute), ExpiresAt: now.Add(time.Hour),
+	})
+	if err == nil {
+		t.Fatal("overlong key succeeded, want MySQL strict-mode error")
 	}
 }

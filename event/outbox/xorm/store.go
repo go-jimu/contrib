@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-jimu/components/event"
 	"github.com/go-jimu/components/event/outbox"
@@ -21,7 +22,11 @@ const DefaultTable = "outbox_records"
 // holds locks briefly.
 const purgeBatch = 1000
 
-var tableName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+// maxLastErrorBytes caps last_error stored by Retry and Fail so oversized error
+// payloads never fail with MySQL 1406 (including on tables created with TEXT).
+const maxLastErrorBytes = 65535
+
+var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
 // Store is an outbox.Store in a MySQL table of db; see the package
 // documentation. Its methods are safe for concurrent use.
@@ -71,15 +76,16 @@ func (s *Store) Schema() string {
   lease_owner     VARCHAR(191) NOT NULL,
   lease_until     BIGINT       NOT NULL,
   next_attempt_at BIGINT       NOT NULL,
-  last_error      TEXT         NOT NULL,
+  last_error      MEDIUMTEXT   NOT NULL,
   trace           TEXT         NOT NULL,
   created_at      BIGINT       NOT NULL,
   updated_at      BIGINT       NOT NULL,
   PRIMARY KEY (id),
-  KEY idx_due (status, handler, next_attempt_at),
+  KEY idx_due (status, handler, next_attempt_at, lease_until, created_at),
+  KEY idx_counts (status, handler, created_at),
   KEY idx_created (status, created_at),
   KEY idx_updated (status, updated_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`, s.table)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`, s.table)
 }
 
 // CreateTable creates the Store's table when it does not exist.
@@ -117,12 +123,12 @@ type storedEvent struct {
 // Insert implements outbox.Store: it writes through db.TxSession, so it
 // returns transaction.ErrNoTransaction outside a transaction.
 func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
-	if len(records) == 0 {
-		return nil
-	}
 	session, err := s.db.TxSession(ctx)
 	if err != nil {
 		return err
+	}
+	if len(records) == 0 {
+		return nil
 	}
 	placeholders := make([]string, len(records))
 	args := []any{}
@@ -192,13 +198,13 @@ func (s *Store) Complete(ctx context.Context, lease outbox.Lease) error {
 // Retry implements outbox.Store.
 func (s *Store) Retry(ctx context.Context, lease outbox.Lease, nextAttemptAt time.Time, cause string) error {
 	return s.fenced(ctx, lease, "next_attempt_at = ?, last_error = ?, lease_owner = '', lease_until = 0",
-		micros(nextAttemptAt), cause)
+		micros(nextAttemptAt), truncateUTF8(cause, maxLastErrorBytes))
 }
 
 // Fail implements outbox.Store.
 func (s *Store) Fail(ctx context.Context, lease outbox.Lease, cause string) error {
 	return s.fenced(ctx, lease, "status = ?, last_error = ?, lease_owner = '', lease_until = 0",
-		int(outbox.StatusFailed), cause)
+		int(outbox.StatusFailed), truncateUTF8(cause, maxLastErrorBytes))
 }
 
 // RetryFailed implements outbox.Store.
@@ -270,6 +276,9 @@ func (s *Store) Counts(ctx context.Context) ([]outbox.Count, error) {
 
 // Failed implements outbox.Store.
 func (s *Store) Failed(ctx context.Context, limit int) ([]outbox.Record, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	session, err := s.db.Session(ctx)
 	if err != nil {
 		return nil, err
@@ -278,10 +287,11 @@ func (s *Store) Failed(ctx context.Context, limit int) ([]outbox.Record, error) 
 }
 
 // fenced applies set to the record while lease holds, and returns
-// outbox.ErrLeaseLost otherwise. updated_at changes on every update, so
-// MySQL reports the row as affected whenever the lease matched.
+// outbox.ErrLeaseLost otherwise. GREATEST(updated_at + 1, ?) guarantees
+// updated_at strictly advances even within the same microsecond, so MySQL
+// reports the row as affected whenever the lease matched.
 func (s *Store) fenced(ctx context.Context, lease outbox.Lease, set string, args ...any) error {
-	query := fmt.Sprintf("UPDATE `%s` SET %s, updated_at = ? WHERE id = ? AND status = ? AND lease_owner = ? AND attempts = ?",
+	query := fmt.Sprintf("UPDATE `%s` SET %s, updated_at = GREATEST(updated_at + 1, ?) WHERE id = ? AND status = ? AND lease_owner = ? AND attempts = ?",
 		s.table, set)
 	args = append(args, now(), lease.RecordID, int(outbox.StatusPending), lease.Owner, lease.Attempt)
 	n, err := s.affected(ctx, query, args...)
@@ -385,6 +395,17 @@ func in[T any](values []T) (string, []any) {
 		args[i] = v
 	}
 	return strings.TrimSuffix(strings.Repeat("?, ", len(values)), ", "), args
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 func now() int64 { return micros(time.Now()) }

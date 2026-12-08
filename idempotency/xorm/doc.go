@@ -22,10 +22,12 @@
 // and 0 means unset. Status values are those of idempotency.Status: 1
 // in_progress, 2 completed.
 //
-// Acquire performs an autocommit INSERT IGNORE on the primary key
-// (scope, idem_key) first to avoid InnoDB gap-lock deadlocks on fresh keys,
-// and falls back to a short SELECT ... FOR UPDATE transaction only when a row
-// already exists. Complete joins ctx's active transaction when present,
-// holding InnoDB's primary key record lock until commit or rollback so a
-// concurrent Acquire cannot steal an expiring lease mid-commit.
+// Acquire performs an autocommit INSERT on the primary key (scope, idem_key)
+// first to avoid InnoDB gap-lock deadlocks on fresh keys, falling back to a
+// short SELECT ... FOR UPDATE transaction only on MySQL duplicate-key error
+// 1062 (preserving strict-mode errors such as data too long). Complete joins
+// ctx's active transaction when present, holding InnoDB's primary key record
+// lock until commit or rollback so a concurrent Acquire cannot steal an
+// expiring lease mid-commit. The table uses utf8mb4_0900_bin collation so
+// case- and accent-differing keys and owners never collide.
 package xorm

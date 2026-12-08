@@ -34,12 +34,15 @@ func TestNewValidationAndSchema(t *testing.T) {
 	if _, err := inboxxorm.New(db, inboxxorm.WithTable("inbox; DROP TABLE x")); !errors.Is(err, inboxxorm.ErrInvalidTable) {
 		t.Fatalf("New(invalid table) error = %v, want ErrInvalidTable", err)
 	}
+	if _, err := inboxxorm.New(db, inboxxorm.WithTable(strings.Repeat("a", 65))); !errors.Is(err, inboxxorm.ErrInvalidTable) {
+		t.Fatalf("New(65-char table) error = %v, want ErrInvalidTable", err)
+	}
 
 	store, err := inboxxorm.New(db, inboxxorm.WithTable("custom_inbox"))
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	if !strings.Contains(store.Schema(), "`custom_inbox`") {
-		t.Fatalf("Schema() = %s, want custom_inbox table", store.Schema())
+	if !strings.Contains(store.Schema(), "`custom_inbox`") || !strings.Contains(store.Schema(), "COLLATE=utf8mb4_0900_bin") {
+		t.Fatalf("Schema() = %s, want custom_inbox table with utf8mb4_0900_bin", store.Schema())
 	}
 }

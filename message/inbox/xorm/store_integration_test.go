@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,5 +192,39 @@ func TestIntegrationInboxMiddlewareDeduplicatesInMySQL(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("delivery rows = %d, want 1", count)
+	}
+}
+
+func TestIntegrationCaseSensitivityAndStrictOverflow(t *testing.T) {
+	store, db, _ := newStore(t)
+	now := time.Now().Truncate(time.Millisecond)
+
+	// Case-differing message IDs and consumers must not collide.
+	err := db.Manager().Within(t.Context(), func(txCtx context.Context) error {
+		if err := store.Record(txCtx, "ConsumerA", "AbC123", now); err != nil {
+			return fmt.Errorf("Record AbC123: %w", err)
+		}
+		if err := store.Record(txCtx, "ConsumerA", "abc123", now); err != nil {
+			return fmt.Errorf("Record abc123 collided with AbC123: %w", err)
+		}
+		if err := store.Record(txCtx, "consumera", "AbC123", now); err != nil {
+			return fmt.Errorf("Record consumera collided with ConsumerA: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("case sensitivity check failed: %v", err)
+	}
+
+	// Overlong message_id must return a storage error, never silently truncate or wrap ErrDuplicate.
+	overlong := strings.Repeat("x", 200)
+	err = db.Manager().Within(t.Context(), func(txCtx context.Context) error {
+		return store.Record(txCtx, "ConsumerA", overlong, now)
+	})
+	if err == nil {
+		t.Fatal("overlong message_id succeeded, want MySQL strict-mode error")
+	}
+	if errors.Is(err, inbox.ErrDuplicate) {
+		t.Fatalf("overlong message_id returned ErrDuplicate: %v", err)
 	}
 }

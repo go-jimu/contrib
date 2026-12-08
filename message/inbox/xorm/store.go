@@ -2,12 +2,14 @@ package xorm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"time"
 
 	"github.com/go-jimu/components/message/inbox"
 	jimuxorm "github.com/go-jimu/contrib/transaction/xorm"
+	"github.com/go-sql-driver/mysql"
 )
 
 // DefaultTable is the table a Store uses without WithTable.
@@ -17,7 +19,9 @@ const DefaultTable = "inbox_records"
 // holds locks briefly.
 const purgeBatch = 1000
 
-var tableName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+const mysqlErrDupEntry = 1062
+
+var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
 // Store is an inbox.Store in a MySQL table of db; see the package
 // documentation. Its methods are safe for concurrent use.
@@ -62,7 +66,7 @@ func (s *Store) Schema() string {
   processed_at BIGINT       NOT NULL,
   PRIMARY KEY (consumer, message_id),
   KEY idx_processed_at (processed_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`, s.table)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`, s.table)
 }
 
 // CreateTable creates the Store's table when it does not exist.
@@ -90,19 +94,19 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 	if messageID == "" {
 		return inbox.ErrEmptyMessageID
 	}
-	query := fmt.Sprintf("INSERT IGNORE INTO `%s` (consumer, message_id, processed_at) VALUES (?, ?, ?)", s.table)
-	result, err := session.Exec(query, consumer, messageID, micros(processedAt))
-	if err != nil {
+	query := fmt.Sprintf("INSERT INTO `%s` (consumer, message_id, processed_at) VALUES (?, ?, ?)", s.table)
+	if _, err := session.Exec(query, consumer, messageID, micros(processedAt)); err != nil {
+		if isMySQLDuplicate(err) {
+			return inbox.ErrDuplicate
+		}
 		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return inbox.ErrDuplicate
 	}
 	return nil
+}
+
+func isMySQLDuplicate(err error) bool {
+	mysqlErr, ok := errors.AsType[*mysql.MySQLError](err)
+	return ok && mysqlErr.Number == mysqlErrDupEntry
 }
 
 // Purge implements inbox.Store, deleting records with processed_at < before in
