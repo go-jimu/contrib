@@ -241,6 +241,9 @@ func TestConsumerRetriesRecordInPlaceAfterResume(t *testing.T) {
 	if len(failures) != 2 || failures[0].Attempt != 1 || failures[1].Attempt != 2 || failures[0].Final || failures[1].Final {
 		t.Fatalf("handle failures = %+v, want attempts 1 and 2, not final", failures)
 	}
+	if first := failures[0].FirstAttemptAt; first.IsZero() || !failures[1].FirstAttemptAt.Equal(first) {
+		t.Fatalf("FirstAttemptAt = %v then %v, want the first attempt's start on both", first, failures[1].FirstAttemptAt)
+	}
 	if got := strings.Count(strings.Join(h.client.events, ","), "resume:orders/1"); got != 2 {
 		t.Fatalf("resumes of orders/1 = %d, want 2; events %v", got, h.client.events)
 	}

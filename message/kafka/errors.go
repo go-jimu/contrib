@@ -3,6 +3,7 @@ package kafka
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-jimu/components/message"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -41,16 +42,20 @@ const (
 // Attempt counts the failed attempts at this record, from 1: for the
 // Consumer, those in this process while the record heads its partition (see
 // "Consumer failures"); for the ShareConsumer, the broker's delivery count.
-// Final reports that no attempt follows: the policy chose to drop, stop, or
+// FirstAttemptAt is when the Consumer started its first attempt at handling
+// the record in this process, which RetryConfig.MaxElapsed measures from; it
+// is zero for the ShareConsumer and for StagePoll and StageCommit. Final
+// reports that no attempt follows: the policy chose to drop, stop, or
 // reject, or released the record on its last allowed delivery. The policies
 // see Final false, as they decide it.
 type Error struct {
-	Stage   Stage
-	Record  *kgo.Record
-	Message message.Message
-	Err     error
-	Attempt int
-	Final   bool
+	Stage          Stage
+	Record         *kgo.Record
+	Message        message.Message
+	Err            error
+	Attempt        int
+	FirstAttemptAt time.Time
+	Final          bool
 }
 
 // Errors of this package. See "Errors".

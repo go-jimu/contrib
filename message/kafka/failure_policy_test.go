@@ -11,9 +11,12 @@ import (
 )
 
 // Intent (A9): the default classification retries only failures a retry can
-// fix, and MaxAttempts counts every attempt: below it retries, at it gives up.
+// fix, and the budget counts every attempt and the time since the first:
+// within both it retries, past either it gives up, and UnlimitedAttempts
+// leaves only the time.
 func TestRetryPolicyDecisionTable(t *testing.T) {
 	transient := errors.New("database unavailable")
+	recently, longAgo := time.Now(), time.Now().Add(-2*time.Hour)
 	tests := []struct {
 		name    string
 		cfg     RetryConfig
@@ -33,6 +36,13 @@ func TestRetryPolicyDecisionTable(t *testing.T) {
 		{"non-retryable with stop", RetryConfig{OnExhausted: FailureActionStop}, Error{Stage: StageDecode, Err: ErrNoKind, Attempt: 1}, FailureActionStop},
 		{"OnExhausted retry counts as drop", RetryConfig{MaxAttempts: 1, OnExhausted: FailureActionRetry}, Error{Stage: StageHandle, Err: transient, Attempt: 1}, FailureActionDrop},
 		{"custom retryable", RetryConfig{Retryable: func(Error) bool { return true }}, Error{Stage: StageDecode, Err: ErrNoKind, Attempt: 1}, FailureActionRetry},
+		{"unlimited retries at a high attempt", RetryConfig{UnlimitedAttempts: true, MaxAttempts: 2}, Error{Stage: StageHandle, Err: transient, Attempt: 1000, FirstAttemptAt: longAgo}, FailureActionRetry},
+		{"unlimited still turns down non-retryable", RetryConfig{UnlimitedAttempts: true, OnExhausted: FailureActionStop}, Error{Stage: StageHandle, Err: NonRetryable(transient), Attempt: 1}, FailureActionStop},
+		{"within MaxElapsed retries", RetryConfig{UnlimitedAttempts: true, MaxElapsed: time.Hour}, Error{Stage: StageHandle, Err: transient, Attempt: 50, FirstAttemptAt: recently}, FailureActionRetry},
+		{"past MaxElapsed gives up", RetryConfig{UnlimitedAttempts: true, MaxElapsed: time.Hour}, Error{Stage: StageHandle, Err: transient, Attempt: 2, FirstAttemptAt: longAgo}, FailureActionDrop},
+		{"MaxAttempts before MaxElapsed gives up", RetryConfig{MaxElapsed: time.Hour}, Error{Stage: StageHandle, Err: transient, Attempt: 3, FirstAttemptAt: recently}, FailureActionDrop},
+		{"MaxElapsed before MaxAttempts gives up", RetryConfig{MaxAttempts: 10, MaxElapsed: time.Hour}, Error{Stage: StageHandle, Err: transient, Attempt: 2, FirstAttemptAt: longAgo}, FailureActionDrop},
+		{"MaxElapsed ignores a zero FirstAttemptAt", RetryConfig{UnlimitedAttempts: true, MaxElapsed: time.Hour}, Error{Stage: StageHandle, Err: transient, Attempt: 2}, FailureActionRetry},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

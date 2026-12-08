@@ -120,21 +120,46 @@
 //
 // A decode error (StageDecode), a Kind with no handler (StageUnhandled), and a
 // handler error (StageHandle) are message-level failures. The FailurePolicy
-// passed to NewConsumer decides each one, given Error.Attempt:
+// passed to NewConsumer decides each one, given Error.Attempt and
+// Error.FirstAttemptAt:
 //
 //   - RetryPolicy retries a failure in place: the record stays uncommitted,
 //     its partition is rewound to it and paused for the WithRetryBackoff
 //     delay, and the record is handled again before any later record of its
-//     partition. It spends attempts only on failures its Retryable accepts.
+//     partition. It spends its budget only on failures its Retryable accepts.
 //   - DropAndCommitPolicy drops every failure at once.
 //   - A FailurePolicyFunc decides with code of its own.
 //
+// The default WithRetryBackoff is exponential from 1s to 1m with full jitter:
+// each delay is random between 0 and its cap, so a retry can follow a failure
+// almost at once.
+//
 // A record retried in place holds up the rest of its partition until it is
-// settled, so a record that always fails delays the records behind it by the
-// sum of its backoffs. Attempts are counted in memory for the head of each
-// partition, and kept while that record stays the head in this process, even
-// across a rebalance that hands the partition back; a restart, or another
-// member taking the partition, counts from 1 again.
+// settled. Size RetryPolicy's budget by the outage the partition may wait for:
+//   - MaxAttempts alone, 3 by default, settles a record within seconds under
+//     the default backoff, sooner than most dependency outages end.
+//   - UnlimitedAttempts with MaxElapsed rides out an outage up to MaxElapsed,
+//     then settles the record.
+//   - UnlimitedAttempts alone settles a Retryable failure only when the record
+//     succeeds: a record that fails on every attempt stalls its partition
+//     until a fix is deployed. Alert on consumer lag, and on repeated
+//     StageHandle failures at one offset through the ErrorObserver.
+//
+// DefaultRetryable accepts handler panics and timeouts, which a malformed
+// record repeats on every attempt. Under a large budget, turn panics down:
+//
+//	kafka.RetryPolicy(kafka.RetryConfig{
+//		UnlimitedAttempts: true,
+//		MaxElapsed:        30 * time.Minute,
+//		Retryable: func(f kafka.Error) bool {
+//			return kafka.DefaultRetryable(f) && !errors.Is(f.Err, kafka.ErrHandlerPanic)
+//		},
+//	})
+//
+// Attempts and FirstAttemptAt are kept in memory for the head of each
+// partition, while that record stays the head in this process, even across a
+// rebalance that hands the partition back; a restart, or another member
+// taking the partition, starts them again.
 //
 // # Recoverer
 //

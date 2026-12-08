@@ -68,6 +68,7 @@ type headState struct {
 	recoverAttempts int
 	recoverPending  bool
 	failure         Error
+	firstAttemptAt  time.Time
 }
 
 // NewConsumer returns a Consumer for client, configured as "Runtime
@@ -538,14 +539,16 @@ func (c *Consumer) processRecord(ctx context.Context, tp topicPartition, record 
 
 	if head == nil {
 		head = c.newHead(tp, record.Offset)
+		head.firstAttemptAt = startedAt
 	}
 	head.attempts++
 	failure := Error{
-		Stage:   stage,
-		Record:  record,
-		Message: msg,
-		Err:     err,
-		Attempt: head.attempts,
+		Stage:          stage,
+		Record:         record,
+		Message:        msg,
+		Err:            err,
+		Attempt:        head.attempts,
+		FirstAttemptAt: head.firstAttemptAt,
 	}
 	action := c.failurePolicy.Decide(obsCtx, failure)
 	if action != FailureActionRetry && action != FailureActionStop {
@@ -631,11 +634,12 @@ func (c *Consumer) recover(ctx, rctx context.Context, tp topicPartition, head *h
 	head.recoverAttempts++
 	wrapped := fmt.Errorf("%w: %w", ErrRecoverFailed, err)
 	recoverFailure := Error{
-		Stage:   StageRecover,
-		Record:  failure.Record,
-		Message: failure.Message,
-		Err:     wrapped,
-		Attempt: head.recoverAttempts,
+		Stage:          StageRecover,
+		Record:         failure.Record,
+		Message:        failure.Message,
+		Err:            wrapped,
+		Attempt:        head.recoverAttempts,
+		FirstAttemptAt: failure.FirstAttemptAt,
 	}
 	c.observe(rctx, recoverFailure)
 	delay := c.backoff(head.recoverAttempts)
