@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/go-jimu/components/sloghelper"
-	"github.com/go-jimu/components/taskqueue"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/observe"
+	"github.com/go-jimu/components/task"
 	hibiken "github.com/hibiken/asynq"
 )
 
@@ -30,15 +31,15 @@ type archivedTasks interface {
 	Close() error
 }
 
-// Client enqueues taskqueue tasks into asynq. It implements
-// taskqueue.Enqueuer and is safe for concurrent use.
+// Client enqueues component tasks into asynq. It implements task.Enqueuer and
+// is safe for concurrent use.
 type Client struct {
 	client   enqueueClient
 	archived archivedTasks
 	logger   *slog.Logger
 }
 
-var _ taskqueue.Enqueuer = (*Client)(nil)
+var _ task.Enqueuer = (*Client)(nil)
 
 // ClientOption configures a Client.
 type ClientOption func(*Client)
@@ -47,7 +48,7 @@ type ClientOption func(*Client)
 // task holds: it deletes that task and enqueues again, logging the
 // replacement at Warn with the archived task's last error. Without it an
 // archived failure keeps its ID, and every later enqueue of that ID returns
-// ErrDuplicateTask until an operator deletes it; see "Task ID and
+// task.ErrDuplicate until an operator deletes it; see "Task ID and
 // duplicates". inspector reads the queues the Client enqueues into, and
 // Client.Close closes it. A nil logger means slog.Default().
 func WithArchivedReplacement(inspector *hibiken.Inspector, logger *slog.Logger) ClientOption {
@@ -77,7 +78,9 @@ func NewRedisClient(conn hibiken.RedisConnOpt, opts ...ClientOption) *Client {
 func newClient(client enqueueClient, opts ...ClientOption) *Client {
 	c := &Client{client: client}
 	for _, opt := range opts {
-		opt(c)
+		if opt != nil {
+			opt(c)
+		}
 	}
 	if c.logger == nil {
 		c.logger = slog.Default()
@@ -85,43 +88,42 @@ func newClient(client enqueueClient, opts ...ClientOption) *Client {
 	return c
 }
 
-// Enqueue stores task in asynq with opts, without validating opts; see the
+// Enqueue stores t in asynq with opts, without validating opts; see the
 // package documentation for the mapping and for unvalidated policies.
 //
 // It returns nil once Redis has stored the task; an error matching
-// taskqueue.ErrDuplicateTask when task.ID() is still kept in its queue (also
-// matching asynq.ErrTaskIDConflict) or when WithUnique suppresses a duplicate
-// (also matching asynq.ErrDuplicateTask); taskqueue.ErrEmptyType;
-// ErrNilClient; or an asynq or Redis error. With WithArchivedReplacement, an
-// ID or uniqueness lock held by an archived task with the same ID does not
-// count as kept.
-func (c *Client) Enqueue(ctx context.Context, task taskqueue.Task, opts ...taskqueue.EnqueueOption) error {
-	_, err := c.EnqueueInfo(ctx, task, opts...)
+// task.ErrDuplicate when t.ID() is still kept in its queue (also matching
+// asynq.ErrTaskIDConflict) or when WithUnique suppresses a duplicate (also
+// matching asynq.ErrDuplicateTask); task.ErrEmptyKind; ErrNilClient; or an
+// asynq or Redis error. With WithArchivedReplacement, an ID or uniqueness lock
+// held by an archived task with the same ID does not count as kept.
+func (c *Client) Enqueue(ctx context.Context, t task.Task, opts ...task.EnqueueOption) error {
+	_, err := c.EnqueueInfo(ctx, t, opts...)
 	return err
 }
 
 // EnqueueInfo is Enqueue that also returns asynq's record of the stored task,
 // such as its ID and state. Its result is an asynq type, so call it from
 // runtime composition.
-func (c *Client) EnqueueInfo(ctx context.Context, task taskqueue.Task, opts ...taskqueue.EnqueueOption) (*hibiken.TaskInfo, error) {
+func (c *Client) EnqueueInfo(ctx context.Context, t task.Task, opts ...task.EnqueueOption) (*hibiken.TaskInfo, error) {
 	if c.client == nil {
 		return nil, ErrNilClient
 	}
 
-	asynqTask, asynqOpts, err := taskToAsynq(task, opts...)
+	asynqTask, asynqOpts, err := taskToAsynq(t, opts...)
 	if err != nil {
 		return nil, err
 	}
 	info, err := c.client.EnqueueContext(ctx, asynqTask, asynqOpts...)
 	// A task with an ID holds both the ID and, with WithUnique, its
 	// uniqueness lock, so either refusal may come from an archived holder.
-	if isDuplicate(err) && c.reclaimArchived(ctx, task) {
+	if isDuplicate(err) && c.reclaimArchived(ctx, t) {
 		info, err = c.client.EnqueueContext(ctx, asynqTask, asynqOpts...)
 	}
 	// An ID conflict and a WithUnique duplicate both mean the work is already
 	// queued; the asynq error stays in the chain for callers that check it.
 	if isDuplicate(err) {
-		return nil, fmt.Errorf("%w: %w", taskqueue.ErrDuplicateTask, err)
+		return nil, fmt.Errorf("%w: %w", task.ErrDuplicate, err)
 	}
 	return info, err
 }
@@ -130,24 +132,28 @@ func isDuplicate(err error) bool {
 	return errors.Is(err, hibiken.ErrTaskIDConflict) || errors.Is(err, hibiken.ErrDuplicateTask)
 }
 
-// reclaimArchived deletes the archived task holding task's ID, and reports
+// reclaimArchived deletes the archived task holding t's ID, and reports
 // whether the ID is free to enqueue again. An archived task never runs
 // again, so it cannot stand for the new enqueue.
-func (c *Client) reclaimArchived(ctx context.Context, task taskqueue.Task) bool {
-	if c.archived == nil || task.ID() == "" {
+func (c *Client) reclaimArchived(ctx context.Context, t task.Task) bool {
+	if c.archived == nil || t.ID() == "" {
 		return false
 	}
-	queue := task.Queue()
+	queue := t.Queue()
 	if queue == "" {
 		queue = defaultQueue
 	}
-	info, err := c.archived.GetTaskInfo(queue, task.ID())
+	info, err := c.archived.GetTaskInfo(queue, t.ID())
 	if err != nil || info.State != hibiken.TaskStateArchived {
 		return false
 	}
-	attrs := []slog.Attr{slog.String("task_type", string(task.Type())), slog.String("queue", queue), slog.String("task_id", task.ID())}
-	if err := c.archived.DeleteTask(queue, task.ID()); err != nil && !errors.Is(err, hibiken.ErrTaskNotFound) {
-		c.logger.LogAttrs(ctx, slog.LevelError, "archived task holding the ID could not be deleted", append(attrs, sloghelper.Error(err))...)
+	attrs := []slog.Attr{
+		slog.String(observe.AttrTaskKind, string(t.Kind())),
+		slog.String(observe.AttrQueue, queue),
+		slog.String(observe.AttrTaskID, t.ID()),
+	}
+	if err := c.archived.DeleteTask(queue, t.ID()); err != nil && !errors.Is(err, hibiken.ErrTaskNotFound) {
+		c.logger.LogAttrs(ctx, slog.LevelError, "archived task holding the ID could not be deleted", append(attrs, logging.Error(err))...)
 		return false
 	}
 	c.logger.LogAttrs(ctx, slog.LevelWarn, "archived task replaced by a new enqueue of its ID", append(attrs, slog.String("last_error", info.LastErr))...)

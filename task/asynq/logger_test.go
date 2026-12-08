@@ -83,7 +83,7 @@ func (r *sourceRecorder) WithGroup(string) slog.Handler      { return r }
 func TestNewLoggerSourceDirect(t *testing.T) {
 	rec := &sourceRecorder{callers: map[string]string{}}
 	NewLogger(slog.New(rec)).Info("direct")
-	if got, want := rec.callers["direct"], "github.com/go-jimu/contrib/taskqueue/asynq.TestNewLoggerSourceDirect"; got != want {
+	if got, want := rec.callers["direct"], "github.com/go-jimu/contrib/task/asynq.TestNewLoggerSourceDirect"; got != want {
 		t.Fatalf("source = %q, want %q", got, want)
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/taskqueue"
+	"github.com/go-jimu/components/task"
 	hibiken "github.com/hibiken/asynq"
 )
 
@@ -15,16 +15,16 @@ import (
 func TestClientEnqueueUsesAsynqClient(t *testing.T) {
 	fake := &fakeEnqueueClient{}
 	client := newClient(fake)
-	task, err := taskqueue.New(
-		taskqueue.Definition{Type: "document.review.v1", Queue: "critical"},
+	tk, err := task.New(
+		task.Definition{Kind: "document.review.v1", Queue: "critical"},
 		[]byte(`{"id":"doc-1"}`),
-		taskqueue.WithID("doc-1"),
+		task.WithID("doc-1"),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	err = client.Enqueue(context.Background(), task, taskqueue.WithMaxRetry(0))
+	err = client.Enqueue(t.Context(), tk, task.WithMaxRetry(0))
 
 	if err != nil {
 		t.Fatalf("Enqueue: %v", err)
@@ -51,12 +51,12 @@ func TestClientEnqueueUsesAsynqClient(t *testing.T) {
 // attempts are silently dropped.
 func TestClientEnqueueRejectsNilClient(t *testing.T) {
 	client := newClient(nil)
-	task, err := taskqueue.New(taskqueue.Definition{Type: "document.review.v1"}, nil)
+	tk, err := task.New(task.Definition{Kind: "document.review.v1"}, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	err = client.Enqueue(context.Background(), task)
+	err = client.Enqueue(t.Context(), tk)
 
 	if !errors.Is(err, ErrNilClient) {
 		t.Fatalf("error = %v, want ErrNilClient", err)
@@ -79,39 +79,39 @@ func TestClientCloseDelegatesToUnderlyingClient(t *testing.T) {
 	}
 }
 
-// Intent: an asynq task ID conflict is the component ErrDuplicateTask, so
+// Intent: an asynq task ID conflict is the component ErrDuplicate, so
 // application code detects it without importing asynq.
 func TestClientEnqueueMapsTaskIDConflict(t *testing.T) {
 	client := newClient(&fakeEnqueueClient{err: hibiken.ErrTaskIDConflict})
-	task, err := taskqueue.New(taskqueue.Definition{Type: "document.review.v1"}, nil, taskqueue.WithID("review:doc-1"))
+	tk, err := task.New(task.Definition{Kind: "document.review.v1"}, nil, task.WithID("review:doc-1"))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	err = client.Enqueue(context.Background(), task)
+	err = client.Enqueue(t.Context(), tk)
 
-	if !errors.Is(err, taskqueue.ErrDuplicateTask) {
-		t.Fatalf("err = %v, want taskqueue.ErrDuplicateTask", err)
+	if !errors.Is(err, task.ErrDuplicate) {
+		t.Fatalf("err = %v, want task.ErrDuplicate", err)
 	}
 	if !errors.Is(err, hibiken.ErrTaskIDConflict) {
 		t.Fatalf("err = %v, want asynq.ErrTaskIDConflict", err)
 	}
 }
 
-// Intent: a WithUnique duplicate is also the component ErrDuplicateTask, so
+// Intent: a WithUnique duplicate is also the component ErrDuplicate, so
 // application code detects it without importing asynq, while checks for
 // asynq.ErrDuplicateTask keep working.
 func TestClientEnqueueMapsUniqueDuplicate(t *testing.T) {
 	client := newClient(&fakeEnqueueClient{err: hibiken.ErrDuplicateTask})
-	task, err := taskqueue.New(taskqueue.Definition{Type: "document.review.v1"}, []byte("doc-1"))
+	tk, err := task.New(task.Definition{Kind: "document.review.v1"}, []byte("doc-1"))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	err = client.Enqueue(context.Background(), task, taskqueue.WithUnique(time.Hour))
+	err = client.Enqueue(t.Context(), tk, task.WithUnique(time.Hour))
 
-	if !errors.Is(err, taskqueue.ErrDuplicateTask) {
-		t.Fatalf("err = %v, want taskqueue.ErrDuplicateTask", err)
+	if !errors.Is(err, task.ErrDuplicate) {
+		t.Fatalf("err = %v, want task.ErrDuplicate", err)
 	}
 	if !errors.Is(err, hibiken.ErrDuplicateTask) {
 		t.Fatalf("err = %v, want asynq.ErrDuplicateTask", err)
@@ -125,8 +125,8 @@ type fakeEnqueueClient struct {
 	closed bool
 }
 
-func (f *fakeEnqueueClient) EnqueueContext(_ context.Context, task *hibiken.Task, opts ...hibiken.Option) (*hibiken.TaskInfo, error) {
-	f.task = task
+func (f *fakeEnqueueClient) EnqueueContext(_ context.Context, at *hibiken.Task, opts ...hibiken.Option) (*hibiken.TaskInfo, error) {
+	f.task = at
 	f.opts = append([]hibiken.Option(nil), opts...)
 	if f.err != nil {
 		return nil, f.err

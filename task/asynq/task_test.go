@@ -1,13 +1,12 @@
 package asynq
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/taskqueue"
+	"github.com/go-jimu/components/task"
 	hibiken "github.com/hibiken/asynq"
 )
 
@@ -16,23 +15,23 @@ import (
 func TestTaskToAsynqMapsEnvelopeAndOptions(t *testing.T) {
 	processAt := time.Date(2026, 5, 28, 12, 0, 0, 0, time.UTC)
 	deadline := processAt.Add(time.Minute)
-	task, err := taskqueue.New(
-		taskqueue.Definition{Type: "document.review.v1", Queue: "critical"},
+	tk, err := task.New(
+		task.Definition{Kind: "document.review.v1", Queue: "critical"},
 		[]byte(`{"id":"doc-1"}`),
-		taskqueue.WithID("doc-1"),
-		taskqueue.WithHeader("trace-id", "trace-1"),
+		task.WithID("doc-1"),
+		task.WithHeader("trace-id", "trace-1"),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	asynqTask, opts, err := taskToAsynq(task,
-		taskqueue.WithDelay(30*time.Second),
-		taskqueue.WithProcessAt(processAt),
-		taskqueue.WithMaxRetry(0),
-		taskqueue.WithTimeout(5*time.Second),
-		taskqueue.WithDeadline(deadline),
-		taskqueue.WithUnique(10*time.Minute),
+	asynqTask, opts, err := taskToAsynq(tk,
+		task.WithDelay(30*time.Second),
+		task.WithProcessAt(processAt),
+		task.WithMaxRetry(0),
+		task.WithTimeout(5*time.Second),
+		task.WithDeadline(deadline),
+		task.WithUnique(10*time.Minute),
 	)
 
 	if err != nil {
@@ -76,38 +75,38 @@ func TestTaskToAsynqMapsEnvelopeAndOptions(t *testing.T) {
 }
 
 // Intent: converting an asynq task should rebuild the component task envelope
-// that registered processors expect.
+// that registered handlers expect.
 func TestTaskFromAsynqMapsEnvelope(t *testing.T) {
 	asynqTask := hibiken.NewTaskWithHeaders("document.review.v1", []byte(`{"id":"doc-1"}`), map[string]string{
 		"trace-id": "trace-1",
 	})
 
-	task, err := taskFromAsynq(context.Background(), asynqTask)
+	tk, err := taskFromAsynq(t.Context(), asynqTask)
 
 	if err != nil {
 		t.Fatalf("taskFromAsynq: %v", err)
 	}
-	if task.Type() != taskqueue.TaskType("document.review.v1") {
-		t.Fatalf("type = %q", task.Type())
+	if tk.Kind() != task.Kind("document.review.v1") {
+		t.Fatalf("kind = %q", tk.Kind())
 	}
-	if string(task.Payload()) != `{"id":"doc-1"}` {
-		t.Fatalf("payload = %s", task.Payload())
+	if string(tk.Payload()) != `{"id":"doc-1"}` {
+		t.Fatalf("payload = %s", tk.Payload())
 	}
-	if got := task.Headers(); !reflect.DeepEqual(got, map[string]string{"trace-id": "trace-1"}) {
+	if got := tk.Headers(); !reflect.DeepEqual(got, map[string]string{"trace-id": "trace-1"}) {
 		t.Fatalf("headers = %#v", got)
 	}
 }
 
-// Intent: nil asynq tasks should fail clearly before processor code receives
-// an invalid component task.
+// Intent: nil asynq tasks should fail clearly before handler code receives an
+// invalid component task.
 func TestTaskFromAsynqRejectsNilTask(t *testing.T) {
-	task, err := taskFromAsynq(context.Background(), nil)
+	tk, err := taskFromAsynq(t.Context(), nil)
 
 	if !errors.Is(err, ErrNilTask) {
 		t.Fatalf("error = %v, want ErrNilTask", err)
 	}
-	if task.Type() != "" {
-		t.Fatalf("task = %#v, want zero value", task)
+	if tk.Kind() != "" {
+		t.Fatalf("task = %#v, want zero value", tk)
 	}
 }
 
@@ -121,32 +120,32 @@ func optionValues(opts []hibiken.Option) map[hibiken.OptionType]any {
 
 // Intent: the payload codec survives the trip through asynq, so a worker can
 // decode with SchemaRegistry.Decode, and the reserved header stays out of the
-// headers processors see.
+// headers handlers see.
 func TestTaskPayloadCodecRoundTrip(t *testing.T) {
 	type review struct {
 		ID string `json:"id"`
 	}
-	def := taskqueue.Definition{Type: "document.review.v1"}
-	registry := taskqueue.NewSchemaRegistry()
-	if err := registry.Register(def, func() any { return &review{} }); err != nil {
-		t.Fatalf("Register: %v", err)
+	def := task.Definition{Kind: "document.review.v1"}
+	registry := task.NewSchemaRegistry()
+	if err := task.RegisterSchema[review](registry, def); err != nil {
+		t.Fatalf("RegisterSchema: %v", err)
 	}
-	produced, err := registry.NewJSONTask(&review{ID: "doc-1"}, taskqueue.WithHeader("trace-id", "trace-1"))
+	produced, err := registry.NewJSON(review{ID: "doc-1"}, task.WithHeader("trace-id", "trace-1"))
 	if err != nil {
-		t.Fatalf("NewJSONTask: %v", err)
+		t.Fatalf("NewJSON: %v", err)
 	}
 
 	asynqTask, _, err := taskToAsynq(produced)
 	if err != nil {
 		t.Fatalf("taskToAsynq: %v", err)
 	}
-	consumed, err := taskFromAsynq(context.Background(), asynqTask)
+	consumed, err := taskFromAsynq(t.Context(), asynqTask)
 	if err != nil {
 		t.Fatalf("taskFromAsynq: %v", err)
 	}
 
-	if consumed.PayloadCodec() != taskqueue.JSONCodec {
-		t.Fatalf("payload codec = %q, want %q", consumed.PayloadCodec(), taskqueue.JSONCodec)
+	if consumed.PayloadCodec() != task.JSONCodec {
+		t.Fatalf("payload codec = %q, want %q", consumed.PayloadCodec(), task.JSONCodec)
 	}
 	payload, err := registry.Decode(consumed)
 	if err != nil {
@@ -158,7 +157,7 @@ func TestTaskPayloadCodecRoundTrip(t *testing.T) {
 	if got := consumed.Headers(); !reflect.DeepEqual(got, map[string]string{"trace-id": "trace-1"}) {
 		t.Fatalf("headers = %#v", got)
 	}
-	if asynqTask.Headers()[PayloadCodecHeader] != taskqueue.JSONCodec {
+	if asynqTask.Headers()[PayloadCodecHeader] != task.JSONCodec {
 		t.Fatalf("asynq headers = %#v, want the codec header kept", asynqTask.Headers())
 	}
 }

@@ -54,7 +54,7 @@ func (l *slogLogger) log(level slog.Level, args []any) {
 // logSkip names the functions between an asynq call site and slog: this
 // adapter and asynq's internal logger.
 var logSkip = []string{
-	"github.com/go-jimu/contrib/taskqueue/asynq.(*slogLogger).",
+	"github.com/go-jimu/contrib/task/asynq.(*slogLogger).",
 	"github.com/hibiken/asynq/internal/log.",
 }
 

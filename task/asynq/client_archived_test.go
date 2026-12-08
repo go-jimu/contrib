@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-jimu/components/taskqueue"
+	"github.com/go-jimu/components/task"
 	hibiken "github.com/hibiken/asynq"
 )
 
@@ -26,7 +26,7 @@ func TestEnqueueReplacesArchivedHolderOfTheID(t *testing.T) {
 			var logs bytes.Buffer
 			client := newClient(enqueue, withArchived(archived, slog.New(slog.NewTextHandler(&logs, nil))))
 
-			if err := client.Enqueue(context.Background(), keyedTask(t, ""), taskqueue.WithMaxRetry(1)); err != nil {
+			if err := client.Enqueue(t.Context(), keyedTask(t, ""), task.WithMaxRetry(1)); err != nil {
 				t.Fatalf("Enqueue: %v", err)
 			}
 			if enqueue.calls != 2 {
@@ -35,7 +35,7 @@ func TestEnqueueReplacesArchivedHolderOfTheID(t *testing.T) {
 			if archived.deleted != "default/doc-1" {
 				t.Fatalf("deleted = %q, want default/doc-1", archived.deleted)
 			}
-			if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "last_error=boom") {
+			if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "last_error=boom") || !strings.Contains(logs.String(), "task_kind=document.review.v1") {
 				t.Fatalf("replacement log = %q", logs.String())
 			}
 		})
@@ -43,16 +43,16 @@ func TestEnqueueReplacesArchivedHolderOfTheID(t *testing.T) {
 }
 
 // Intent: a holder that still waits, retries or runs stands for the new
-// enqueue, so it is kept and Enqueue reports ErrDuplicateTask.
+// enqueue, so it is kept and Enqueue reports ErrDuplicate.
 func TestEnqueueKeepsALiveHolderOfTheID(t *testing.T) {
 	for _, state := range []hibiken.TaskState{hibiken.TaskStatePending, hibiken.TaskStateScheduled, hibiken.TaskStateRetry, hibiken.TaskStateActive} {
 		enqueue := &sequencedEnqueueClient{errs: []error{hibiken.ErrTaskIDConflict}}
 		archived := &fakeArchivedTasks{state: state}
 		client := newClient(enqueue, withArchived(archived, slog.New(slog.DiscardHandler)))
 
-		err := client.Enqueue(context.Background(), keyedTask(t, "critical"))
-		if !errors.Is(err, taskqueue.ErrDuplicateTask) {
-			t.Fatalf("%v: err = %v, want ErrDuplicateTask", state, err)
+		err := client.Enqueue(t.Context(), keyedTask(t, "critical"))
+		if !errors.Is(err, task.ErrDuplicate) {
+			t.Fatalf("%v: err = %v, want ErrDuplicate", state, err)
 		}
 		if archived.deleted != "" || enqueue.calls != 1 {
 			t.Fatalf("%v: deleted %q after %d enqueues", state, archived.deleted, enqueue.calls)
@@ -71,8 +71,8 @@ func TestEnqueueReportsAFailedReplacement(t *testing.T) {
 	var logs bytes.Buffer
 	client := newClient(enqueue, withArchived(archived, slog.New(slog.NewTextHandler(&logs, nil))))
 
-	err := client.Enqueue(context.Background(), keyedTask(t, ""))
-	if !errors.Is(err, taskqueue.ErrDuplicateTask) || enqueue.calls != 1 {
+	err := client.Enqueue(t.Context(), keyedTask(t, ""))
+	if !errors.Is(err, task.ErrDuplicate) || enqueue.calls != 1 {
 		t.Fatalf("err = %v after %d enqueues", err, enqueue.calls)
 	}
 	if !strings.Contains(logs.String(), "level=ERROR") {
@@ -84,18 +84,18 @@ func TestEnqueueReportsAFailedReplacement(t *testing.T) {
 // holder is left to asynq tooling and nothing is read.
 func TestEnqueueLeavesArchivedHoldersWithoutTheOption(t *testing.T) {
 	enqueue := &sequencedEnqueueClient{errs: []error{hibiken.ErrTaskIDConflict}}
-	if err := newClient(enqueue).Enqueue(context.Background(), keyedTask(t, "")); !errors.Is(err, taskqueue.ErrDuplicateTask) {
-		t.Fatalf("err = %v, want ErrDuplicateTask", err)
+	if err := newClient(enqueue).Enqueue(t.Context(), keyedTask(t, "")); !errors.Is(err, task.ErrDuplicate) {
+		t.Fatalf("err = %v, want ErrDuplicate", err)
 	}
 
 	enqueue = &sequencedEnqueueClient{errs: []error{hibiken.ErrDuplicateTask}}
 	archived := &fakeArchivedTasks{state: hibiken.TaskStateArchived}
-	task, err := taskqueue.New(taskqueue.Definition{Type: "document.review.v1"}, nil)
+	tk, err := task.New(task.Definition{Kind: "document.review.v1"}, nil)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if err := newClient(enqueue, withArchived(archived, nil)).Enqueue(context.Background(), task); !errors.Is(err, taskqueue.ErrDuplicateTask) {
-		t.Fatalf("err = %v, want ErrDuplicateTask", err)
+	if err := newClient(enqueue, withArchived(archived, nil)).Enqueue(t.Context(), tk); !errors.Is(err, task.ErrDuplicate) {
+		t.Fatalf("err = %v, want ErrDuplicate", err)
 	}
 	if archived.read != "" {
 		t.Fatalf("read %q for a task without an ID", archived.read)
@@ -117,13 +117,13 @@ func withArchived(tasks archivedTasks, logger *slog.Logger) ClientOption {
 	return func(c *Client) { c.archived, c.logger = tasks, logger }
 }
 
-func keyedTask(t *testing.T, queue string) taskqueue.Task {
+func keyedTask(t *testing.T, queue string) task.Task {
 	t.Helper()
-	task, err := taskqueue.New(taskqueue.Definition{Type: "document.review.v1", Queue: queue}, nil, taskqueue.WithID("doc-1"))
+	tk, err := task.New(task.Definition{Kind: "document.review.v1", Queue: queue}, nil, task.WithID("doc-1"))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	return task
+	return tk
 }
 
 type sequencedEnqueueClient struct {
