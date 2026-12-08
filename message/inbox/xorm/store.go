@@ -95,10 +95,10 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 	if messageID == "" {
 		return inbox.ErrEmptyMessageID
 	}
-	if err := checkLength("consumer", consumer, keyLength); err != nil {
+	if err := checkKey("consumer", consumer, keyLength); err != nil {
 		return err
 	}
-	if err := checkLength("message ID", messageID, keyLength); err != nil {
+	if err := checkKey("message ID", messageID, keyLength); err != nil {
 		return err
 	}
 	query := fmt.Sprintf("INSERT INTO `%s` (consumer, message_id, processed_at) VALUES (?, ?, ?)", s.table)
@@ -147,11 +147,14 @@ func micros(t time.Time) int64 {
 	return t.UnixMicro()
 }
 
-// checkLength returns ErrTooLong when value has more characters, as MySQL
-// counts them, than limit. See "Table".
-func checkLength(column, value string, limit int) error {
+// checkKey returns ErrInvalidKey when value is not valid UTF-8 or has more
+// characters, as MySQL counts them, than limit. See "Table".
+func checkKey(column, value string, limit int) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidKey, column)
+	}
 	if n := utf8.RuneCountInString(value); n > limit {
-		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrTooLong, column, n, limit)
+		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrInvalidKey, column, n, limit)
 	}
 	return nil
 }

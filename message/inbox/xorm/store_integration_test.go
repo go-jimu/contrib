@@ -252,12 +252,12 @@ func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
 			t.Fatalf("Record(consumer of 191 characters) = %v, want nil", err)
 		}
 	}
-	for _, key := range []string{full + " ", full + "k", accented + " "} {
-		if err := record("consumer-a", key); !errors.Is(err, inboxxorm.ErrTooLong) {
-			t.Fatalf("Record(message ID of %d characters) = %v, want ErrTooLong", utf8.RuneCountInString(key), err)
+	for _, key := range []string{full + " ", full + "k", accented + " ", "m\xff1"} {
+		if err := record("consumer-a", key); !errors.Is(err, inboxxorm.ErrInvalidKey) {
+			t.Fatalf("Record(message ID of %d characters) = %v, want ErrInvalidKey", utf8.RuneCountInString(key), err)
 		}
-		if err := record(key, "msg-1"); !errors.Is(err, inboxxorm.ErrTooLong) {
-			t.Fatalf("Record(consumer of %d characters) = %v, want ErrTooLong", utf8.RuneCountInString(key), err)
+		if err := record(key, "msg-1"); !errors.Is(err, inboxxorm.ErrInvalidKey) {
+			t.Fatalf("Record(consumer of %d characters) = %v, want ErrInvalidKey", utf8.RuneCountInString(key), err)
 		}
 	}
 }

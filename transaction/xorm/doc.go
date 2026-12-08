@@ -38,7 +38,10 @@
 // repository leaves Close, Commit, and Rollback to it. A repository that ends
 // the session itself ends the transaction early, and its later statements may
 // autocommit: Session returns ErrSessionEnded from then on, and Within's error
-// matches it, with transaction.ErrOutcomeUnknown when fn returned nil.
+// matches it, with transaction.ErrOutcomeUnknown when fn returned nil. A
+// statement that commits through the session, such as COMMIT or a DDL
+// statement, which MySQL commits implicitly, goes undetected: the statements
+// before it commit whatever Within returns.
 //
 // # Conflicts
 //

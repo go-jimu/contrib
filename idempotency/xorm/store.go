@@ -132,7 +132,7 @@ func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (id
 		{"owner", req.Owner, keyLength},
 		{"fingerprint", req.Fingerprint, fingerprintLength},
 	} {
-		if err := checkLength(field.column, field.value, field.limit); err != nil {
+		if err := checkKey(field.column, field.value, field.limit); err != nil {
 			return idempotency.AcquireResult{}, err
 		}
 	}
@@ -468,11 +468,14 @@ func fromMicros(us int64) time.Time {
 	return time.UnixMicro(us)
 }
 
-// checkLength returns ErrTooLong when value has more characters, as MySQL
-// counts them, than limit. See "Table".
-func checkLength(column, value string, limit int) error {
+// checkKey returns ErrInvalidKey when value is not valid UTF-8 or has more
+// characters, as MySQL counts them, than limit. See "Table".
+func checkKey(column, value string, limit int) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidKey, column)
+	}
 	if n := utf8.RuneCountInString(value); n > limit {
-		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrTooLong, column, n, limit)
+		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrInvalidKey, column, n, limit)
 	}
 	return nil
 }

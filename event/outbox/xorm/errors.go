@@ -11,7 +11,7 @@ var (
 	// digits, and underscores.
 	ErrInvalidTable = errors.New("outbox xorm: table name is invalid")
 
-	// ErrTooLong means a record ID, handler, or lease owner is longer than
-	// its column. See "Table".
-	ErrTooLong = errors.New("outbox xorm: value is longer than its column")
+	// ErrInvalidKey means a record ID, handler, or lease owner is longer than its column or not valid
+	// UTF-8, which MySQL would cut instead of rejecting. See "Table".
+	ErrInvalidKey = errors.New("outbox xorm: value does not fit its column")
 )

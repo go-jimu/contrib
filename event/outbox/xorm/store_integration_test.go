@@ -475,9 +475,15 @@ func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
 		"ID with a space":      record(strings.Repeat("j", 64)+" ", "a"),
 		"ID of 65 characters":  record(strings.Repeat("j", 65), "a"),
 		"handler with a space": record("r-2", handler+" "),
+		"ID not valid UTF-8":   record("r-\xff", "a"),
+		"lease owner with a space": func() outbox.Record {
+			r := record("r-3", "a")
+			r.LeaseOwner = handler + " "
+			return r
+		}(),
 	} {
-		if err := insert(r); !errors.Is(err, outboxxorm.ErrTooLong) {
-			t.Fatalf("Insert(%s) = %v, want ErrTooLong", name, err)
+		if err := insert(r); !errors.Is(err, outboxxorm.ErrInvalidKey) {
+			t.Fatalf("Insert(%s) = %v, want ErrInvalidKey", name, err)
 		}
 	}
 	claim := func(owner string) ([]outbox.Record, error) {
@@ -486,8 +492,8 @@ func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
 			LeaseUntil: now.Add(time.Minute), Limit: 10,
 		})
 	}
-	if got, err := claim(handler + " "); !errors.Is(err, outboxxorm.ErrTooLong) {
-		t.Fatalf("Claim(owner with a space) = (%d records, %v), want ErrTooLong", len(got), err)
+	if got, err := claim(handler + " "); !errors.Is(err, outboxxorm.ErrInvalidKey) {
+		t.Fatalf("Claim(owner with a space) = (%d records, %v), want ErrInvalidKey", len(got), err)
 	}
 	got, err := claim(handler)
 	if err != nil || len(got) != 1 || got[0].ID != id || got[0].LeaseOwner != handler {

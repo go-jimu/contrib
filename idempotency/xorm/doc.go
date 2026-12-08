@@ -42,7 +42,8 @@
 // in_progress, 2 completed.
 //
 // Scopes, keys, and owners compare byte for byte, in the utf8mb4_0900_bin
-// collation. They hold 191 characters, and fingerprints 128: a longer value
-// fails with ErrTooLong before it reaches MySQL, which would cut excess
-// trailing spaces even in strict mode.
+// collation. They hold 191 characters, and fingerprints 128. A longer value,
+// or one that is not valid UTF-8, fails with ErrInvalidKey before it reaches
+// MySQL, which would cut excess trailing spaces even in strict mode, and
+// invalid UTF-8 outside it.
 package xorm

@@ -138,10 +138,13 @@ func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 	placeholders := make([]string, len(records))
 	args := []any{}
 	for i, r := range records {
-		if err := checkLength("record ID", r.ID, idLength); err != nil {
+		if err := checkKey("record ID", r.ID, idLength); err != nil {
 			return err
 		}
-		if err := checkLength("handler", r.Handler, keyLength); err != nil {
+		if err := checkKey("handler", r.Handler, keyLength); err != nil {
+			return err
+		}
+		if err := checkKey("lease owner", r.LeaseOwner, keyLength); err != nil {
 			return err
 		}
 		stored, err := toRow(r)
@@ -163,7 +166,7 @@ func (s *Store) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Re
 	if len(req.Handlers) == 0 || req.Limit <= 0 {
 		return nil, nil
 	}
-	if err := checkLength("lease owner", req.Owner, keyLength); err != nil {
+	if err := checkKey("lease owner", req.Owner, keyLength); err != nil {
 		return nil, err
 	}
 	var claimed []outbox.Record
@@ -436,11 +439,14 @@ func fromMicros(us int64) time.Time {
 	return time.UnixMicro(us)
 }
 
-// checkLength returns ErrTooLong when value has more characters, as MySQL
-// counts them, than limit. See "Table".
-func checkLength(column, value string, limit int) error {
+// checkKey returns ErrInvalidKey when value is not valid UTF-8 or has more
+// characters, as MySQL counts them, than limit. See "Table".
+func checkKey(column, value string, limit int) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidKey, column)
+	}
 	if n := utf8.RuneCountInString(value); n > limit {
-		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrTooLong, column, n, limit)
+		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrInvalidKey, column, n, limit)
 	}
 	return nil
 }

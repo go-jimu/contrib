@@ -21,9 +21,10 @@
 // affect them, and 0 means unset.
 //
 // Keys compare byte for byte, in the utf8mb4_0900_bin collation. Consumers
-// and message IDs hold 191 characters: a longer one fails with ErrTooLong
-// before it reaches MySQL, which would cut excess trailing spaces even in
-// strict mode and report another message as a duplicate.
+// and message IDs hold 191 characters. A longer key, or one that is not valid
+// UTF-8, fails with ErrInvalidKey before it reaches MySQL, which would cut
+// excess trailing spaces even in strict mode, and invalid UTF-8 outside it,
+// and report another message as a duplicate.
 //
 // # Deduplication
 //

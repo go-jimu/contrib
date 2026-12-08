@@ -251,13 +251,13 @@ func TestIntegrationDetachedStatementsKeepCallerValues(t *testing.T) {
 		hook.reset()
 		res, err := store.Acquire(txCtx, req)
 		if err != nil || res.Outcome != idempotency.AcquireNew {
-			return fmt.Errorf("Acquire = (%+v, %v)", res, err)
+			return fmt.Errorf("Acquire = (%+v, %w)", res, err)
 		}
 		if err := store.Release(txCtx, res.Lease); err != nil {
-			return fmt.Errorf("Release = %v", err)
+			return fmt.Errorf("Release = %w", err)
 		}
 		if _, err := store.Purge(txCtx, now.Add(2*time.Hour)); err != nil {
-			return fmt.Errorf("Purge = %v", err)
+			return fmt.Errorf("Purge = %w", err)
 		}
 		return nil
 	})
@@ -341,14 +341,15 @@ func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
 		{"scope with a space", func(r *idempotency.AcquireRequest) { r.Scope = full + " " }},
 		{"key with a space", func(r *idempotency.AcquireRequest) { r.Key = full + " " }},
 		{"key of 192 characters", func(r *idempotency.AcquireRequest) { r.Key = full + "k" }},
+		{"key not valid UTF-8", func(r *idempotency.AcquireRequest) { r.Key = "k\xff" }},
 		{"owner with a space", func(r *idempotency.AcquireRequest) { r.Owner = full + " " }},
 		{"fingerprint with a space", func(r *idempotency.AcquireRequest) { r.Fingerprint = fingerprint + " " }},
 	}
 	for _, tt := range tests {
 		req := valid("fresh-key")
 		tt.change(&req)
-		if res, err := store.Acquire(t.Context(), req); !errors.Is(err, idemxorm.ErrTooLong) {
-			t.Fatalf("Acquire(%s) = (%v, %v), want ErrTooLong", tt.name, res.Outcome, err)
+		if res, err := store.Acquire(t.Context(), req); !errors.Is(err, idemxorm.ErrInvalidKey) {
+			t.Fatalf("Acquire(%s) = (%v, %v), want ErrInvalidKey", tt.name, res.Outcome, err)
 		}
 	}
 }
