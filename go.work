@@ -6,12 +6,16 @@ use (
 	./config/etcd
 	./config/kubernetes
 	./config/nacos
+	./event/outbox/pgx
 	./event/outbox/xorm
+	./idempotency/pgx
 	./idempotency/xorm
+	./message/inbox/pgx
 	./message/inbox/xorm
 	./message/kafka
 	./observe/otel
 	./task/asynq
+	./transaction/pgx
 	./transaction/xorm
 )
 
