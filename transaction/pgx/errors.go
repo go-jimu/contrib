@@ -10,4 +10,8 @@ var (
 	// ErrSessionEnded means a repository ran COMMIT or ROLLBACK through its
 	// Executor. See "Repositories".
 	ErrSessionEnded = errors.New("pgx transaction was ended by a repository")
+
+	// errClosedBeforeCommit means the connection closed before COMMIT. See
+	// "Commit errors".
+	errClosedBeforeCommit = errors.New("pgx connection closed before COMMIT")
 )

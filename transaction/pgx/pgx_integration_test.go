@@ -374,6 +374,39 @@ func TestIntegrationSessionEndedByRepository(t *testing.T) {
 	}
 }
 
+// TestIntegrationClosedConnectionAtCommitIsOutcomeUnknown covers a
+// repository that committed through its Executor before a cancelled statement
+// closed the connection: COMMIT then never reaches the server, yet the work
+// committed, so Within must not report a rollback.
+func TestIntegrationClosedConnectionAtCommitIsOutcomeUnknown(t *testing.T) {
+	db, pool := newDB(t)
+	err := db.Manager().Within(context.Background(), func(ctx context.Context) error {
+		session, err := db.Session(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := session.Exec(ctx, "INSERT INTO item (id, value) VALUES ('committed', 1)"); err != nil {
+			return err
+		}
+		if _, err := session.Exec(ctx, "COMMIT"); err != nil {
+			return err
+		}
+		short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		_, _ = session.Exec(short, "SELECT pg_sleep(5)") // closes the connection, swallowed
+		return nil
+	})
+	if !errors.Is(err, transaction.ErrOutcomeUnknown) {
+		t.Fatalf("Within() error = %v, want ErrOutcomeUnknown: the repository committed", err)
+	}
+	if n := count(t, pool, "committed"); n != 1 {
+		t.Fatalf("count = %d, want 1", n)
+	}
+	if acquired := pool.Stat().AcquiredConns(); acquired != 0 {
+		t.Fatalf("acquired connections = %d, want 0: Commit must release the closed connection", acquired)
+	}
+}
+
 func TestIntegrationWithinOrJoin(t *testing.T) {
 	db, pool := newDB(t)
 	saveTwo := func(ctx context.Context, prefix string) error {

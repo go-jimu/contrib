@@ -73,12 +73,15 @@
 //     as after a swallowed statement error;
 //   - the server answered COMMIT with an error of severity ERROR, such as a
 //     failed deferred constraint, or 40001, a conflict;
-//   - COMMIT was never sent (pgconn.SafeToRetry), as when the ctx of Within
-//     ended before it.
+//   - COMMIT was never sent (pgconn.SafeToRetry) on a connection still open,
+//     as when the ctx of Within ended before it.
 //
-// Any other COMMIT error leaves the outcome unknown, a FATAL one included: a
-// server terminated while waiting for synchronous replication sends FATAL
-// after committing locally.
+// Any other COMMIT error leaves the outcome unknown. That includes a FATAL
+// one, which a server terminated while waiting for synchronous replication
+// sends after committing locally; SQLSTATE 40003 and class 08, which servers
+// and proxies speaking the PostgreSQL protocol send for a commit that may
+// have landed; and COMMIT on a connection that closed earlier, through which
+// a repository may have committed.
 //
 // # Isolation
 //

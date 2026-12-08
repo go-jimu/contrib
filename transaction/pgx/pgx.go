@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-jimu/components/transaction"
@@ -17,6 +18,13 @@ const (
 	sqlStateSerializationFailure = "40001"
 	sqlStateDeadlockDetected     = "40P01"
 	sqlStateLockNotAvailable     = "55P03"
+)
+
+// SQLSTATE values a COMMIT error may carry when the commit may have taken
+// effect, on servers that speak the PostgreSQL protocol. See "Commit errors".
+const (
+	sqlStateAmbiguousResult = "40003"
+	sqlStateClassConnection = "08"
 )
 
 // rollbackTimeout bounds ROLLBACK. See "Context".
@@ -142,11 +150,14 @@ func (*driver) IsConflict(err error) bool {
 // RolledBack reports whether commitErr, from tx.Commit, means the
 // transaction did not commit. See "Commit errors".
 func (*driver) RolledBack(commitErr error) bool {
+	if errors.Is(commitErr, errClosedBeforeCommit) {
+		return false
+	}
 	if errors.Is(commitErr, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(commitErr) {
 		return true
 	}
 	pgErr, ok := errors.AsType[*pgconn.PgError](commitErr)
-	if !ok {
+	if !ok || pgErr.Code == sqlStateAmbiguousResult || strings.HasPrefix(pgErr.Code, sqlStateClassConnection) {
 		return false
 	}
 	severity := pgErr.SeverityUnlocalized
@@ -165,18 +176,25 @@ type tx struct {
 
 // ended reports whether the server is outside a transaction block on the
 // transaction's open connection: a repository ran COMMIT or ROLLBACK itself.
-// A closed connection keeps its last status; its transaction never commits.
+// A closed connection keeps its last status; see Commit.
 func (t *tx) ended() bool {
 	conn := t.tx.Conn().PgConn()
 	return !conn.IsClosed() && conn.TxStatus() == 'I'
 }
 
+// Commit reports COMMIT on a connection that closed earlier as unknown: a
+// repository may have committed through it before it closed.
 func (t *tx) Commit() error {
 	if t.ended() {
 		_ = t.rollback()
 		return ErrSessionEnded
 	}
-	return t.tx.Commit(t.ctx)
+	closed := t.tx.Conn().PgConn().IsClosed()
+	err := t.tx.Commit(t.ctx) // releases the pool connection, closed or not
+	if err != nil && closed {
+		return fmt.Errorf("%w: %w", errClosedBeforeCommit, err)
+	}
+	return err
 }
 
 func (t *tx) Rollback() error {
