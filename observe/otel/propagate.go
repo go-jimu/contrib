@@ -15,21 +15,21 @@ var _ propagation.TextMapCarrier = observe.Carrier(nil)
 // observe.Propagator. When p is nil, each Inject and Extract delegates to
 // otel.GetTextMapPropagator().
 func NewPropagator(p propagation.TextMapPropagator) observe.Propagator {
-	return textMapPropagator{propagator: p}
+	return &textMapPropagator{propagator: p}
 }
 
 type textMapPropagator struct {
 	propagator propagation.TextMapPropagator
 }
 
-func (p textMapPropagator) resolve() propagation.TextMapPropagator {
+func (p *textMapPropagator) resolve() propagation.TextMapPropagator {
 	if p.propagator != nil {
 		return p.propagator
 	}
 	return gootel.GetTextMapPropagator()
 }
 
-func (p textMapPropagator) Inject(ctx context.Context, carrier observe.Carrier) {
+func (p *textMapPropagator) Inject(ctx context.Context, carrier observe.Carrier) {
 	if ctx == nil || carrier == nil {
 		return
 	}
@@ -40,7 +40,7 @@ func (p textMapPropagator) Inject(ctx context.Context, carrier observe.Carrier) 
 	prop.Inject(ctx, carrier)
 }
 
-func (p textMapPropagator) Extract(ctx context.Context, carrier observe.Carrier) context.Context {
+func (p *textMapPropagator) Extract(ctx context.Context, carrier observe.Carrier) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -51,5 +51,8 @@ func (p textMapPropagator) Extract(ctx context.Context, carrier observe.Carrier)
 	if prop == nil {
 		return ctx
 	}
-	return prop.Extract(ctx, carrier)
+	if derived := prop.Extract(ctx, carrier); derived != nil {
+		return derived
+	}
+	return ctx
 }

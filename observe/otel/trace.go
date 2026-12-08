@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
 // DefaultInstrumentationName is the default OpenTelemetry instrumentation
@@ -84,6 +85,9 @@ func NewTraceObserver(tp trace.TracerProvider, opts ...TraceOption) observe.Obse
 	if tp == nil {
 		tp = gootel.GetTracerProvider()
 	}
+	if tp == nil {
+		tp = tracenoop.NewTracerProvider()
+	}
 	return &traceObserver{
 		tracer: tp.Tracer(cfg.name, cfg.tracerOpts...),
 		cfg:    cfg,
@@ -103,10 +107,14 @@ func (o *traceObserver) Start(ctx context.Context, op observe.Operation) (contex
 	if name == "" {
 		name = defaultSpanName(op)
 	}
+	kind := o.cfg.spanKind(op)
+	if kind == trace.SpanKindUnspecified {
+		kind = defaultSpanKind(op)
+	}
 	ctx, span := o.tracer.Start(
 		ctx,
 		name,
-		trace.WithSpanKind(o.cfg.spanKind(op)),
+		trace.WithSpanKind(kind),
 		trace.WithAttributes(spanAttributes(op)...),
 	)
 	var once sync.Once
@@ -192,7 +200,7 @@ func keysForComponent(component string) attrKeys {
 			id:      observe.AttrRecordID,
 			handler: observe.AttrEventHandler,
 		}
-	case component == "message.inbox":
+	case component == "message.inbox" || strings.HasPrefix(component, "message.inbox."):
 		return attrKeys{
 			kind:    observe.AttrMessageKind,
 			key:     observe.AttrMessageKey,

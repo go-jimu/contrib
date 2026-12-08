@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	otelobs "github.com/go-jimu/contrib/observe/otel"
 	gootel "go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/baggage"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -853,7 +856,7 @@ func TestEndToEndTaskPropagationTracingMetricsAndLogging(t *testing.T) {
 		t.Errorf("taskSpan.Parent.SpanID = %s, want %s", taskSpan.Parent.SpanID(), parentSC.SpanID())
 	}
 
-	// Verify metric was recorded without task_id or attempt.
+	// Verify metric was recorded without task_id or attempt, and with second-scale buckets.
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(t.Context(), &rm); err != nil {
 		t.Fatalf("Collect: %v", err)
@@ -861,12 +864,34 @@ func TestEndToEndTaskPropagationTracingMetricsAndLogging(t *testing.T) {
 	if len(rm.ScopeMetrics) != 1 || len(rm.ScopeMetrics[0].Metrics) != 2 {
 		t.Fatalf("expected 2 metrics in 1 scope, got %+v", rm.ScopeMetrics)
 	}
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		switch m.Name {
+		case otelobs.DefaultMetricPrefix + ".total":
+			dp := m.Data.(metricdata.Sum[int64]).DataPoints[0]
+			attrs := setMap(dp.Attributes)
+			if attrs[observe.AttrTaskKind].AsString() != "email.send" || attrs[observe.AttrQueue].AsString() != "mail" {
+				t.Errorf("unexpected task metric attrs: %v", attrs)
+			}
+			if _, ok := attrs[observe.AttrTaskID]; ok {
+				t.Errorf("task_id leaked onto metric: %v", attrs)
+			}
+			if _, ok := attrs[observe.AttrAttempt]; ok {
+				t.Errorf("attempt leaked onto metric: %v", attrs)
+			}
+		case otelobs.DefaultMetricPrefix + ".duration":
+			dp := m.Data.(metricdata.Histogram[float64]).DataPoints[0]
+			if len(dp.Bounds) == 0 || dp.Bounds[0] >= 1 {
+				t.Errorf("expected second-scale histogram buckets, got %v", dp.Bounds)
+			}
+		}
+	}
 
 	// Verify structured logs carry the child span's trace_id and span_id.
-	lines := bytes.Split(bytes.TrimSpace(logBuf.Bytes()), []byte("\n"))
-	if len(lines) == 0 {
+	trimmed := bytes.TrimSpace(logBuf.Bytes())
+	if len(trimmed) == 0 {
 		t.Fatalf("expected slog output from task.Logging")
 	}
+	lines := bytes.Split(trimmed, []byte("\n"))
 	for i, line := range lines {
 		var entry map[string]any
 		if err := json.Unmarshal(line, &entry); err != nil {
@@ -878,5 +903,158 @@ func TestEndToEndTaskPropagationTracingMetricsAndLogging(t *testing.T) {
 		if entry["span_id"] != handlerSC.SpanID().String() {
 			t.Errorf("log line %d span_id = %v, want %s", i, entry["span_id"], handlerSC.SpanID())
 		}
+	}
+}
+
+type nilExtractPropagator struct{}
+
+func (nilExtractPropagator) Inject(context.Context, propagation.TextMapCarrier) {}
+func (nilExtractPropagator) Extract(context.Context, propagation.TextMapCarrier) context.Context {
+	return nil
+}
+func (nilExtractPropagator) Fields() []string { return nil }
+
+func TestPropagatorCompositeComparabilityBaggageAndNilExtract(t *testing.T) {
+	tp, _ := newTestTracerProvider(t)
+	composite := propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{},
+		propagation.Baggage{},
+	)
+	prop := otelobs.NewPropagator(composite)
+
+	// Pointer-backed propagator must be comparable even when wrapping an uncomparable slice.
+	if prop != prop { //nolint:gocritic // intentionally verifying interface comparability does not panic
+		t.Fatalf("propagator not equal to itself")
+	}
+
+	member, err := baggage.NewMember("tenant", "acme")
+	if err != nil {
+		t.Fatalf("baggage.NewMember: %v", err)
+	}
+	bag, err := baggage.New(member)
+	if err != nil {
+		t.Fatalf("baggage.New: %v", err)
+	}
+	ctx := baggage.ContextWithBaggage(t.Context(), bag)
+	ctx, span := tp.Tracer("test").Start(ctx, "root")
+	defer span.End()
+
+	carrier := observe.Carrier{}
+	prop.Inject(ctx, carrier)
+
+	extracted := prop.Extract(t.Context(), carrier)
+	if got := baggage.FromContext(extracted).Member("tenant").Value(); got != "acme" {
+		t.Fatalf("extracted baggage tenant = %q, want acme", got)
+	}
+	if got := trace.SpanContextFromContext(extracted).TraceID(); got != span.SpanContext().TraceID() {
+		t.Fatalf("extracted traceID = %s, want %s", got, span.SpanContext().TraceID())
+	}
+
+	// Custom propagator returning nil must fall back to input ctx.
+	nilProp := otelobs.NewPropagator(nilExtractPropagator{})
+	base := t.Context()
+	if got := nilProp.Extract(base, observe.Carrier{"k": "v"}); got != base {
+		t.Fatalf("nil-returning Extract must return input ctx unchanged")
+	}
+}
+
+func TestTraceAndMetricEdgeCasesAndConcurrency(t *testing.T) {
+	tp, exp := newTestTracerProvider(t)
+	mp, reader := newTestMeterProvider(t)
+
+	// Partial WithSpanKind override returning SpanKindUnspecified falls back to defaultSpanKind.
+	traceObs := otelobs.NewTraceObserver(tp, otelobs.WithSpanKind(func(op observe.Operation) trace.SpanKind {
+		if op.Action == "execute" {
+			return trace.SpanKindClient
+		}
+		return trace.SpanKindUnspecified
+	}))
+	_, endPub := traceObs.Start(t.Context(), observe.Operation{
+		Component: "message.inbox.xorm",
+		Action:    "handle",
+		Handler:   "billing-consumer",
+	})
+	endPub(observe.Result{Outcome: observe.OutcomeDuplicate, Err: errors.New("dup err")})
+
+	_, endExec := traceObs.Start(t.Context(), observe.Operation{
+		Component: "idempotency",
+		Action:    "execute",
+	})
+	endExec(observe.Result{Outcome: observe.OutcomeError})
+
+	spans := exp.GetSpans()
+	if len(spans) != 2 {
+		t.Fatalf("spans = %d, want 2", len(spans))
+	}
+	if spans[0].SpanKind != trace.SpanKindConsumer {
+		t.Errorf("fallback SpanKind = %v, want Consumer", spans[0].SpanKind)
+	}
+	if got := attrMap(spans[0].Attributes)[observe.AttrConsumer].AsString(); got != "billing-consumer" {
+		t.Errorf("message.inbox.xorm consumer attr = %q, want billing-consumer", got)
+	}
+	if spans[0].Status.Code != codes.Error {
+		t.Errorf("OutcomeDuplicate with non-nil Err status = %v, want Error", spans[0].Status.Code)
+	}
+	if spans[1].SpanKind != trace.SpanKindClient || spans[1].Status.Code != codes.Error || spans[1].Status.Description != "error" {
+		t.Errorf("span[1] = (%v, %+v), want (Client, Error/error)", spans[1].SpanKind, spans[1].Status)
+	}
+
+	// Custom duration buckets + negative duration clamp + concurrent Start/end under -race.
+	wantBounds := []float64{0.01, 0.1, 1}
+	metricObs, err := otelobs.NewMetricObserver(mp, otelobs.WithDurationBuckets(wantBounds...))
+	if err != nil {
+		t.Fatalf("NewMetricObserver: %v", err)
+	}
+	obs := observe.MultiObserver(traceObs, metricObs)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_, end := obs.Start(t.Context(), observe.Operation{Component: "task", Action: "handle", Kind: "k"})
+			var endWG sync.WaitGroup
+			for range 4 {
+				endWG.Go(func() {
+					end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: -time.Second})
+				})
+			}
+			endWG.Wait()
+		})
+	}
+	wg.Wait()
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	for _, m := range rm.ScopeMetrics[0].Metrics {
+		switch m.Name {
+		case otelobs.DefaultMetricPrefix + ".total":
+			if got := m.Data.(metricdata.Sum[int64]).DataPoints[0].Value; got != 8 {
+				t.Errorf("concurrent counter = %d, want 8", got)
+			}
+		case otelobs.DefaultMetricPrefix + ".duration":
+			dp := m.Data.(metricdata.Histogram[float64]).DataPoints[0]
+			if !slices.Equal(dp.Bounds, wantBounds) {
+				t.Errorf("custom bounds = %v, want %v", dp.Bounds, wantBounds)
+			}
+			if dp.Count != 8 || dp.Sum < 0 {
+				t.Errorf("histogram count=%d sum=%f, want count=8 sum>=0", dp.Count, dp.Sum)
+			}
+		}
+	}
+
+	// Unsampled valid SpanContext still injects trace_id/span_id into logs.
+	unsampledTP := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
+	t.Cleanup(func() { _ = unsampledTP.Shutdown(context.Background()) })
+	uCtx, uSpan := unsampledTP.Tracer("unsampled").Start(t.Context(), "op")
+	var uBuf bytes.Buffer
+	uLogger := slog.New(logging.NewHandler(slog.NewJSONHandler(&uBuf, nil), logging.WithHandleFunc(otelobs.LogAttrs)))
+	uLogger.InfoContext(uCtx, "unsampled")
+	uSpan.End()
+	var uEntry map[string]any
+	if err := json.Unmarshal(uBuf.Bytes(), &uEntry); err != nil {
+		t.Fatalf("unmarshal unsampled log: %v", err)
+	}
+	if uEntry["trace_id"] != uSpan.SpanContext().TraceID().String() {
+		t.Errorf("unsampled log trace_id = %v, want %s", uEntry["trace_id"], uSpan.SpanContext().TraceID())
 	}
 }

@@ -10,25 +10,34 @@ import (
 	gootel "go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 )
 
 // DefaultMetricPrefix is the default prefix for instruments created by
 // NewMetricObserver ("jimu.operation.total" and "jimu.operation.duration").
 const DefaultMetricPrefix = "jimu.operation"
 
+// defaultDurationBuckets provides second-scale histogram boundaries aligned
+// with OTel semantic conventions for duration metrics in seconds.
+var defaultDurationBuckets = []float64{
+	0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
+}
+
 // MetricOption configures NewMetricObserver.
 type MetricOption func(*metricConfig)
 
 type metricConfig struct {
-	name      string
-	meterOpts []metric.MeterOption
-	prefix    string
+	name            string
+	meterOpts       []metric.MeterOption
+	prefix          string
+	durationBuckets []float64
 }
 
 func defaultMetricConfig() metricConfig {
 	return metricConfig{
-		name:   DefaultInstrumentationName,
-		prefix: DefaultMetricPrefix,
+		name:            DefaultInstrumentationName,
+		prefix:          DefaultMetricPrefix,
+		durationBuckets: defaultDurationBuckets,
 	}
 }
 
@@ -61,6 +70,16 @@ func WithMetricPrefix(prefix string) MetricOption {
 	}
 }
 
+// WithDurationBuckets overrides the advisory explicit bucket boundaries (in
+// seconds) for "<prefix>.duration". Empty slices are ignored.
+func WithDurationBuckets(bounds ...float64) MetricOption {
+	return func(c *metricConfig) {
+		if len(bounds) > 0 {
+			c.durationBuckets = append([]float64(nil), bounds...)
+		}
+	}
+}
+
 // NewMetricObserver returns an observe.Observer that records operation counts
 // and durations through an OpenTelemetry MeterProvider. When mp is nil,
 // otel.GetMeterProvider() is used.
@@ -77,6 +96,9 @@ func NewMetricObserver(mp metric.MeterProvider, opts ...MetricOption) (observe.O
 	if mp == nil {
 		mp = gootel.GetMeterProvider()
 	}
+	if mp == nil {
+		mp = metricnoop.NewMeterProvider()
+	}
 	meter := mp.Meter(cfg.name, cfg.meterOpts...)
 	total, err := meter.Int64Counter(
 		cfg.prefix+".total",
@@ -90,6 +112,7 @@ func NewMetricObserver(mp metric.MeterProvider, opts ...MetricOption) (observe.O
 		cfg.prefix+".duration",
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of go-jimu component operations in seconds."),
+		metric.WithExplicitBucketBoundaries(cfg.durationBuckets...),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("observe otel: create histogram %s.duration: %w", cfg.prefix, err)
@@ -116,6 +139,9 @@ func (o *metricObserver) Start(ctx context.Context, op observe.Operation) (conte
 			elapsed := res.Duration
 			if elapsed <= 0 {
 				elapsed = time.Since(startedAt)
+			}
+			if elapsed < 0 {
+				elapsed = 0
 			}
 			attrOpt := metric.WithAttributeSet(attribute.NewSet(metricAttributes(op, res)...))
 			o.total.Add(ctx, 1, attrOpt)
