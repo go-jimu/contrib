@@ -59,7 +59,9 @@
 // once and run outside the transaction.
 //
 // The Manager commits and rolls back; repositories run statements only, and
-// the Executor of a transaction has no Commit or Rollback. A statement that
+// the Executor of a transaction has no Commit or Rollback. It is not a
+// *sql.Tx either: a library that needs one, rather than the four methods of
+// Executor, cannot join the transaction. A statement that
 // commits through the Executor, such as COMMIT or a DDL statement, which
 // MySQL commits implicitly, goes undetected: the statements before it commit
 // whatever Within returns.
@@ -96,9 +98,10 @@
 //
 // # Context
 //
-// The transaction is bound to the ctx passed to Within: once that ctx ends,
-// database/sql rolls the transaction back on its own and every later
-// statement fails with sql.ErrTxDone, and Within's Rollback reports nothing
-// more. A cancellation that interrupts a statement makes the MySQL driver
-// close the connection; the server rolls back.
+// The transaction is bound to the ctx passed to Within. Once that ctx ends,
+// database/sql rolls the transaction back on its own, and every later
+// statement fails with the ctx's error or sql.ErrTxDone; Within then returns
+// fn's error without a Rollback error. A cancellation that interrupts a
+// statement makes the MySQL driver close the connection; the server rolls
+// back.
 package mysql
