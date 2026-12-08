@@ -8,8 +8,9 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -32,16 +33,53 @@ func (d *dispatcher) Subscribe(handler message.Handler) error {
 	return d.router.Subscribe(handler)
 }
 
-// recordContext is the ctx of record's work (see WithRecordContext), derived
-// from ctx, Run's force ctx.
+// recordContext is the ctx of record's work (see WithPropagator and
+// WithRecordContext), derived from ctx, Run's force ctx.
 func (d *dispatcher) recordContext(ctx context.Context, record *kgo.Record) context.Context {
-	if d.cfg.recordContext == nil {
-		return ctx
+	if d.cfg.propagator != nil && d.cfg.propagator != observe.NopPropagator() && record != nil && len(record.Headers) > 0 {
+		reserved := reservedHeaders(d.cfg)
+		carrier := make(observe.Carrier, len(record.Headers))
+		for _, header := range record.Headers {
+			if _, isReserved := reserved[header.Key]; isReserved {
+				continue
+			}
+			carrier[header.Key] = string(header.Value)
+		}
+		ctx = observe.Extract(ctx, d.cfg.propagator, carrier)
 	}
-	if derived := d.cfg.recordContext(ctx, record); derived != nil {
-		return derived
+	if d.cfg.recordContext != nil {
+		if derived := d.cfg.recordContext(ctx, record); derived != nil {
+			ctx = derived
+		}
 	}
 	return ctx
+}
+
+func (d *dispatcher) recordOperation(record *kgo.Record, action string, attempt int) observe.Operation {
+	op := observe.Operation{
+		Component: "message.kafka",
+		Action:    action,
+		Attempt:   attempt,
+	}
+	if record == nil {
+		return op
+	}
+	op.Queue = record.Topic
+	op.Key = string(record.Key)
+	op.ID = headerValue(record.Headers, d.cfg.headerNames.MessageID)
+	op.Kind = headerValue(record.Headers, d.cfg.headerNames.MessageKind)
+	return op
+}
+
+func outcomeForFinalFailure(err error, fallback observe.Outcome) observe.Outcome {
+	switch {
+	case errors.Is(err, ErrHandlerPanic):
+		return observe.OutcomePanic
+	case errors.Is(err, message.ErrPermanent):
+		return observe.OutcomePermanent
+	default:
+		return fallback
+	}
 }
 
 // dispatch decodes record and runs its handlers within timeout, on a ctx
@@ -129,10 +167,11 @@ func (d *dispatcher) pollError(ctx context.Context, fetches kgo.Fetches) error {
 			continue
 		}
 		d.observe(ctx, Error{Stage: StagePoll, Err: err})
-		d.log.LogAttrs(ctx, slog.LevelWarn, "kafka poll error", sloghelper.Error(err))
-		var dataLoss *kgo.ErrDataLoss
-		var session *kgo.ErrGroupSession
-		if errors.As(err, &dataLoss) || errors.As(err, &session) {
+		d.log.LogAttrs(ctx, slog.LevelWarn, "kafka poll error", logging.Error(err))
+		if _, ok := errors.AsType[*kgo.ErrDataLoss](err); ok {
+			continue
+		}
+		if _, ok := errors.AsType[*kgo.ErrGroupSession](err); ok {
 			continue
 		}
 		if stop == nil {
@@ -146,8 +185,8 @@ func (d *dispatcher) pollError(ctx context.Context, fetches kgo.Fetches) error {
 // for it.
 func (d *dispatcher) logStillRunning(ctx context.Context, msg string, record *kgo.Record, m message.Message, timeout time.Duration) {
 	attrs := append(recordAttrs(record),
-		slog.String("message_kind", string(m.Kind())),
-		slog.String("message_id", m.ID()),
+		slog.String(observe.AttrMessageKind, string(m.Kind())),
+		slog.String(observe.AttrMessageID, m.ID()),
 		durationMillis("timeout_ms", timeout),
 	)
 	d.log.LogAttrs(ctx, slog.LevelWarn, msg, attrs...)

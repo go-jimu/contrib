@@ -1,6 +1,6 @@
-// Package kafka implements github.com/go-jimu/components/ddd/message on Kafka
+// Package kafka implements github.com/go-jimu/components/message on Kafka
 // with franz-go: NewPublisher returns a message.Publisher, and Consumer and
-// ShareConsumer are each a message.Subscriber and message.Runner.
+// ShareConsumer are each a message.Subscriber and lifecycle.Runner.
 //
 // # Choosing a consumer
 //
@@ -16,8 +16,9 @@
 //
 // Import this package and github.com/twmb/franz-go/pkg/kgo in runtime
 // composition only, such as an internal/pkg/messagebus package. Application,
-// domain, and transport code depend on ddd/message alone: message.Publisher,
-// message.Subscriber, message.Handler, and *message.PayloadRegistry.
+// domain, and transport code depend on components/message alone:
+// message.Publisher, message.Subscriber, message.Handler, and
+// *message.PayloadRegistry.
 //
 // Runtime composition takes these steps:
 //
@@ -59,7 +60,8 @@
 //		kafka.WithHandlerTimeout(5*time.Second),
 //		kafka.WithMaxPollRecords(10), // 10 × 5s stays below kgo's 60s RebalanceTimeout
 //		kafka.WithLogger(logger),
-//		kafka.WithErrorObserver(observe),
+//		kafka.WithPropagator(propagator),
+//		kafka.WithObserver(observer),
 //	)
 //	publisher := kafka.NewPublisher(client)
 //
@@ -103,18 +105,19 @@
 // forced, Run still waits for running handlers, up to the rest of their
 // timeout.
 //
-// WithRecordContext derives each record's ctx from Run's ctx before its
-// handlers run, and the FailurePolicy, ShareFailurePolicy, Recoverer,
-// ErrorObserver, and logs about the record use it too. Use it to carry what a
-// kgo hook put on record.Context, such as the trace context that
-// github.com/twmb/franz-go/plugin/kotel extracts from the record headers, so
-// a handler continues the producer's trace:
+// WithPropagator extracts cross-boundary trace metadata from record headers
+// onto each record's ctx before decoding, handling, policy evaluation,
+// recovery, observation, and logging (and injects it into record headers on
+// Publish). WithRecordContext runs after WithPropagator to copy additional
+// values from record.Context (such as a kgo hook like kotel):
 //
 //	kafka.WithRecordContext(func(ctx context.Context, r *kgo.Record) context.Context {
 //		return trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(r.Context))
 //	})
 //
-// The package itself does not depend on OpenTelemetry.
+// WithObserver notifies an observe.Observer around publish, consume, and
+// recover operations for provider-neutral tracing and metrics. The package
+// itself does not depend on OpenTelemetry.
 //
 // # Consumer failures
 //
@@ -125,8 +128,8 @@
 //
 //   - RetryPolicy retries a failure in place: the record stays uncommitted,
 //     its partition is rewound to it and paused for the WithRetryBackoff delay
-//     (DefaultRetryBackoff: 1s, doubling, up to 1 minute), and the record is
-//     handled again before any later record of its partition. After
+//     (exponential backoff from 1s to 1m with full jitter by default), and the
+//     record is handled again before any later record of its partition. After
 //     MaxAttempts attempts it applies OnExhausted: FailureActionDrop or
 //     FailureActionStop. Choose it for transient failures.
 //   - DropAndCommitPolicy drops every failure at once.
@@ -300,9 +303,5 @@
 //
 // The policies, the Recoverer, and the ErrorObserver receive an Error value.
 // Compare Error.Err, and the errors returned by Run and Publish, with
-// errors.Is against the Err* sentinels of this package and of ddd/message.
-//
-// The upstream ddd/message API is experimental. When this adapter shows that
-// the core contract does not fit real Kafka usage, fix the upstream contract
-// and keep this adapter a direct mapping.
+// errors.Is against the Err* sentinels of this package and of message.
 package kafka

@@ -1,6 +1,6 @@
 # Kafka Message
 
-Kafka provider for `github.com/go-jimu/components/ddd/message`, built on
+Kafka provider for `github.com/go-jimu/components/message`, built on
 `github.com/twmb/franz-go`.
 
 The contracts live in the package documentation, which `go doc -all
@@ -28,7 +28,7 @@ package main
 import (
 	"context"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 	ordersv1 "example.com/shop/gen/orders/v1" // your generated protobuf package
 	"github.com/go-jimu/contrib/message/kafka"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -74,7 +74,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 	ordersv1 "example.com/shop/gen/orders/v1" // your generated protobuf package
 	"github.com/go-jimu/contrib/message/kafka"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -235,15 +235,18 @@ are listed under "Logging" in the package documentation.
 ```go
 publisher := kafka.NewPublisher(
 	client,
-	kafka.WithPublishRetry(3, func(attempt int) time.Duration {
-		return time.Duration(attempt) * 100 * time.Millisecond
-	}),
+	kafka.WithPublishRetry(3, retry.Exponential(retry.ExponentialConfig{
+		Min: 100 * time.Millisecond,
+		Max: time.Second,
+	})),
 )
 ```
 
-## Deprecated options
+## Observability & Tracing
 
-`WithErrorHandler` is deprecated; use `WithErrorObserver`.
+Wire `observe.Propagator` and `observe.Observer` into both publisher and
+consumer via `WithPropagator` and `WithObserver` for zero-SDK distributed
+tracing and metrics across `outbox`, `kafka`, `message`, and `inbox`.
 
 ## Integration Tests
 

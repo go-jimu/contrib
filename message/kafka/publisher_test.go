@@ -5,7 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/retry"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -115,7 +116,7 @@ func TestPublisherPublishRetriesProduceFailures(t *testing.T) {
 	produceErr := errors.New("produce failed")
 	client := &fakeProducerClient{errs: []error{produceErr, nil}}
 	cfg := defaultConfig()
-	WithPublishRetry(2, nil)(&cfg)
+	WithPublishRetry(2, retry.Constant(retry.ConstantConfig{}))(&cfg)
 	publisher := newPublisher(client, cfg)
 
 	err := publisher.Publish(context.Background(), newTestMessage(t, "order.payment.v1.OrderPaid"))
@@ -135,7 +136,7 @@ func TestPublisherPublishDoesNotRetryRecordMappingError(t *testing.T) {
 	WithTopicResolver(func(message.Message) (string, error) {
 		return "", ErrNoTopic
 	})(&cfg)
-	WithPublishRetry(3, nil)(&cfg)
+	WithPublishRetry(3, retry.Constant(retry.ConstantConfig{}))(&cfg)
 	publisher := newPublisher(client, cfg)
 
 	err := publisher.Publish(context.Background(), newTestMessage(t, "order.payment.v1.OrderPaid"))

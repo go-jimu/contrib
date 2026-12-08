@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
 	testdata "github.com/go-jimu/components/encoding/testdata"
+	"github.com/go-jimu/components/message"
 )
 
 func testPayload(t *testing.T) *testdata.TestModel {

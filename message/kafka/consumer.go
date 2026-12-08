@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -10,7 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/lifecycle"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -25,7 +29,7 @@ type pollClient interface {
 }
 
 // Consumer consumes a consumer group, keeping each partition in order, and
-// commits offsets. It implements message.Subscriber and message.Runner. See
+// commits offsets. It implements message.Subscriber and lifecycle.Runner. See
 // Consumer failures, Recoverer, and Consumer offsets and rebalances in the
 // package documentation.
 type Consumer struct {
@@ -33,7 +37,7 @@ type Consumer struct {
 
 	client        pollClient
 	failurePolicy FailurePolicy
-	life          lifecycle
+	gate          lifecycle.Gate
 
 	mu    sync.Mutex
 	heads map[topicPartition]*headState
@@ -42,6 +46,11 @@ type Consumer struct {
 	// uses half of it is logged as slow. 0 skips the check.
 	rebalanceTimeout time.Duration
 }
+
+var (
+	_ message.Subscriber = (*Consumer)(nil)
+	_ lifecycle.Runner   = (*Consumer)(nil)
+)
 
 type topicPartition struct {
 	topic     string
@@ -155,25 +164,28 @@ func (c *Consumer) Close() {
 
 // Run consumes batches until Shutdown stops it or ctx ends, then returns
 // nil; ending ctx forces the stop. It returns an error when the consumer
-// cannot continue: ErrNilClient, a poll error that stops it, an error
-// matching ErrCommitFailed, or one matching ErrStopped when the FailurePolicy
-// chose FailureActionStop. Call Run from one goroutine only, and once per
-// client. See Consumer offsets and rebalances, Poll errors, and Shutdown in
-// the package documentation.
+// cannot continue: ErrNilClient, lifecycle.ErrAlreadyRunning, a poll error
+// that stops it, an error matching ErrCommitFailed, or one matching
+// ErrStopped when the FailurePolicy chose FailureActionStop. Call Run from
+// one goroutine only, and once per client. See Consumer offsets and
+// rebalances, Poll errors, and Shutdown in the package documentation.
 func (c *Consumer) Run(ctx context.Context) error {
 	if c.client == nil {
 		return ErrNilClient
 	}
-	stop, ctx, end, ok := c.life.begin(ctx)
-	if !ok {
-		return nil
+	stop, ctx, end, err := c.gate.Begin(ctx)
+	if err != nil {
+		if errors.Is(err, lifecycle.ErrStopped) {
+			return nil
+		}
+		return err
 	}
 	defer end()
 	c.log.LogAttrs(ctx, slog.LevelInfo, "kafka consumer started")
 	for {
 		shutdown, err := c.pollOnce(stop, ctx)
 		if err != nil {
-			c.log.LogAttrs(ctx, slog.LevelError, "kafka consumer stopped", sloghelper.Error(err))
+			c.log.LogAttrs(ctx, slog.LevelError, "kafka consumer stopped", logging.Error(err))
 			return err
 		}
 		if shutdown {
@@ -190,7 +202,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 // waiting. Shutdown before Run makes Run return nil at once. See Shutdown in
 // the package documentation.
 func (c *Consumer) Shutdown(ctx context.Context) error {
-	return c.life.shutdownRun(ctx)
+	return c.gate.Shutdown(ctx)
 }
 
 // pollOnce handles one poll and reports whether stop has ended. ctx, the
@@ -390,7 +402,7 @@ func (c *Consumer) commit(ctx context.Context, records []*kgo.Record) error {
 		wrappedErr := fmt.Errorf("%w: %w", ErrCommitFailed, err)
 		c.observe(ctx, Error{Stage: StageCommit, Record: records[0], Err: wrappedErr})
 		c.log.LogAttrs(ctx, slog.LevelError, "kafka commit failed",
-			slog.Int("batch_partitions", len(records)), sloghelper.Error(wrappedErr))
+			slog.Int("batch_partitions", len(records)), logging.Error(wrappedErr))
 		return wrappedErr
 	}
 	return nil
@@ -419,14 +431,33 @@ func (c *Consumer) processRecord(ctx context.Context, tp topicPartition, record 
 	rctx := c.recordContext(ctx, record)
 	head := c.head(tp, record.Offset)
 	if head != nil && head.recoverPending {
-		return c.recover(ctx, rctx, tp, head, head.failure)
+		startedAt := time.Now()
+		obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, "recover", head.recoverAttempts+1))
+		outcome, recErr := c.recover(ctx, obsCtx, tp, head, head.failure)
+		switch {
+		case outcome.kind == outcomeDone:
+			end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
+		case ctx.Err() != nil:
+			end(observe.Result{Outcome: observe.OutcomeDropped, Err: ctx.Err(), Duration: time.Since(startedAt)})
+		default:
+			end(observe.Result{Outcome: observe.OutcomeRetried, Err: recErr, Duration: time.Since(startedAt)})
+		}
+		return outcome
 	}
 
-	msg, stage, err := c.dispatch(ctx, rctx, record, c.cfg.handlerTimeout)
+	attempt := 1
+	if head != nil {
+		attempt = head.attempts + 1
+	}
+	startedAt := time.Now()
+	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, "consume", attempt))
+
+	msg, stage, err := c.dispatch(ctx, obsCtx, record, c.cfg.handlerTimeout)
 	if err == nil {
 		if head != nil {
 			c.clearHead(tp)
 		}
+		end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
 		return recordOutcome{kind: outcomeDone}
 	}
 
@@ -435,6 +466,7 @@ func (c *Consumer) processRecord(ctx context.Context, tp topicPartition, record 
 	// may stem from the ended ctx. A failure during a graceful Shutdown is
 	// decided as usual.
 	if ctx.Err() != nil {
+		end(observe.Result{Outcome: observe.OutcomeDropped, Err: ctx.Err(), Duration: time.Since(startedAt)})
 		return recordOutcome{kind: outcomeLater}
 	}
 
@@ -449,64 +481,79 @@ func (c *Consumer) processRecord(ctx context.Context, tp topicPartition, record 
 		Err:     err,
 		Attempt: head.attempts,
 	}
-	action := c.failurePolicy.Decide(rctx, failure)
+	action := c.failurePolicy.Decide(obsCtx, failure)
 	if action != FailureActionRetry && action != FailureActionStop {
 		action = FailureActionDrop
 	}
 	failure.Final = action != FailureActionRetry
-	c.observe(rctx, failure)
+	c.observe(obsCtx, failure)
 
 	switch action {
 	case FailureActionRetry:
 		delay := c.backoff(head.attempts)
-		c.log.LogAttrs(rctx, slog.LevelWarn, "kafka message retrying",
+		c.log.LogAttrs(obsCtx, slog.LevelWarn, "kafka message retrying",
 			append(failureAttrs(failure), durationMillis("backoff_ms", delay))...)
+		end(observe.Result{Outcome: observe.OutcomeRetried, Err: err, Duration: time.Since(startedAt)})
 		return recordOutcome{kind: outcomeLater, delay: delay}
 	case FailureActionStop:
-		c.log.LogAttrs(rctx, slog.LevelError, "kafka message stopping consumer", failureAttrs(failure)...)
+		c.log.LogAttrs(obsCtx, slog.LevelError, "kafka message stopping consumer", failureAttrs(failure)...)
+		end(observe.Result{
+			Outcome:  outcomeForFinalFailure(err, observe.OutcomeError),
+			Err:      err,
+			Duration: time.Since(startedAt),
+			Final:    true,
+		})
 		return recordOutcome{kind: outcomeStop, err: fmt.Errorf("%w: %w", ErrStopped, err)}
 	default:
-		return c.recover(ctx, rctx, tp, head, failure)
+		outcome, _ := c.recover(ctx, obsCtx, tp, head, failure)
+		end(observe.Result{
+			Outcome:  outcomeForFinalFailure(err, observe.OutcomeDropped),
+			Err:      err,
+			Duration: time.Since(startedAt),
+			Final:    true,
+		})
+		return outcome
 	}
 }
 
 // recover hands a dropped record to the Recoverer, if any. The record is done
 // only when the Recoverer returns nil. ctx is Run's force ctx and rctx the
 // record ctx, as in processRecord.
-func (c *Consumer) recover(ctx, rctx context.Context, tp topicPartition, head *headState, failure Error) recordOutcome {
+func (c *Consumer) recover(ctx, rctx context.Context, tp topicPartition, head *headState, failure Error) (recordOutcome, error) {
 	if c.cfg.recoverer == nil {
 		c.log.LogAttrs(rctx, slog.LevelError, "kafka message dropped", failureAttrs(failure)...)
 		c.clearHead(tp)
-		return recordOutcome{kind: outcomeDone}
+		return recordOutcome{kind: outcomeDone}, nil
 	}
 	err := c.cfg.recoverer(rctx, failure)
 	if err == nil {
 		c.log.LogAttrs(rctx, slog.LevelWarn, "kafka message recovered", failureAttrs(failure)...)
 		c.clearHead(tp)
-		return recordOutcome{kind: outcomeDone}
+		return recordOutcome{kind: outcomeDone}, nil
 	}
 	head.recoverPending = true
 	head.failure = failure
 	if ctx.Err() != nil {
-		return recordOutcome{kind: outcomeLater}
+		return recordOutcome{kind: outcomeLater}, err
 	}
 	head.recoverAttempts++
+	wrapped := fmt.Errorf("%w: %w", ErrRecoverFailed, err)
 	recoverFailure := Error{
 		Stage:   StageRecover,
 		Record:  failure.Record,
 		Message: failure.Message,
-		Err:     fmt.Errorf("%w: %w", ErrRecoverFailed, err),
+		Err:     wrapped,
 		Attempt: head.recoverAttempts,
 	}
 	c.observe(rctx, recoverFailure)
 	delay := c.backoff(head.recoverAttempts)
 	c.log.LogAttrs(rctx, slog.LevelWarn, "kafka recoverer failed",
 		append(failureAttrs(recoverFailure), durationMillis("backoff_ms", delay))...)
-	return recordOutcome{kind: outcomeLater, delay: delay}
+	return recordOutcome{kind: outcomeLater, delay: delay}, wrapped
 }
 
 func (c *Consumer) backoff(attempt int) time.Duration {
-	delay := c.cfg.retryBackoff(attempt)
+	delay := c.cfg.retryBackoff.Next(attempt)
 	if delay <= 0 {
 		// A partition must still be rewound and refetched; a zero delay
 		// pauses for no time.

@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
@@ -9,7 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/lifecycle"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -67,14 +71,14 @@ type shareClient interface {
 
 // ShareConsumer consumes a share group (KIP-932, Kafka 4.2+) in no particular
 // order and acknowledges each record to the broker, which owns retries and
-// dead letters. It implements message.Subscriber and message.Runner. See
+// dead letters. It implements message.Subscriber and lifecycle.Runner. See
 // Share groups in the package documentation.
 type ShareConsumer struct {
 	dispatcher
 
 	client shareClient
 	policy ShareFailurePolicy
-	life   lifecycle
+	gate   lifecycle.Gate
 
 	// ack, deliveryCount, and acquisitionDeadline are kgo.Record methods,
 	// replaced in tests.
@@ -82,6 +86,11 @@ type ShareConsumer struct {
 	deliveryCount       func(*kgo.Record) int32
 	acquisitionDeadline func(*kgo.Record) time.Time
 }
+
+var (
+	_ message.Subscriber = (*ShareConsumer)(nil)
+	_ lifecycle.Runner   = (*ShareConsumer)(nil)
+)
 
 // shareLockMargin is how long before its acquisition deadline a record is
 // treated as expired: the deadline is computed on the broker before the fetch
@@ -93,9 +102,10 @@ const shareLockMargin = 2 * time.Second
 // failures, and WithPayloadResolver is required.
 //
 // It honors WithCodec, WithKindResolver, WithPayloadResolver, WithHeaderNames,
-// WithErrorObserver, WithHandlerTimeout, WithMaxPollRecords, WithConcurrency,
-// WithDeliveryLimit, and WithCloseClient; the Consumer's retry and recovery
-// options do not apply.
+// WithErrorObserver, WithObserver, WithPropagator, WithRecordContext,
+// WithHandlerTimeout, WithMaxPollRecords, WithConcurrency, WithDeliveryLimit,
+// WithLogger, and WithCloseClient; the Consumer's retry and recovery options
+// do not apply.
 //
 // It returns ErrNilFailurePolicy for a nil policy, ErrNoPayloadResolver
 // without WithPayloadResolver, and an error matching ErrInvalidClient for a
@@ -155,23 +165,26 @@ func (c *ShareConsumer) Close() {
 
 // Run consumes batches until Shutdown stops it or ctx ends, then returns
 // nil; ending ctx forces the stop. It returns an error when the consumer
-// cannot continue: ErrNilClient, or a poll error that stops it. Call Run from
-// one goroutine only, and once per client. See Share groups, Poll errors, and
-// Shutdown in the package documentation.
+// cannot continue: ErrNilClient, lifecycle.ErrAlreadyRunning, or a poll error
+// that stops it. Call Run from one goroutine only, and once per client. See
+// Share groups, Poll errors, and Shutdown in the package documentation.
 func (c *ShareConsumer) Run(ctx context.Context) error {
 	if c.client == nil {
 		return ErrNilClient
 	}
-	stop, ctx, end, ok := c.life.begin(ctx)
-	if !ok {
-		return nil
+	stop, ctx, end, err := c.gate.Begin(ctx)
+	if err != nil {
+		if errors.Is(err, lifecycle.ErrStopped) {
+			return nil
+		}
+		return err
 	}
 	defer end()
 	c.log.LogAttrs(ctx, slog.LevelInfo, "kafka share consumer started")
-	err := c.run(stop, ctx)
+	err = c.run(stop, ctx)
 	c.flush(ctx)
 	if err != nil {
-		c.log.LogAttrs(ctx, slog.LevelError, "kafka share consumer stopped", sloghelper.Error(err))
+		c.log.LogAttrs(ctx, slog.LevelError, "kafka share consumer stopped", logging.Error(err))
 		return err
 	}
 	c.log.LogAttrs(ctx, slog.LevelInfo, "kafka share consumer stopped")
@@ -185,7 +198,7 @@ func (c *ShareConsumer) Run(ctx context.Context) error {
 // waiting. Shutdown before Run makes Run return nil at once. See Shutdown in
 // the package documentation.
 func (c *ShareConsumer) Shutdown(ctx context.Context) error {
-	return c.life.shutdownRun(ctx)
+	return c.gate.Shutdown(ctx)
 }
 
 // run polls until stop ends; ctx, the force ctx, bounds the handlers.
@@ -238,19 +251,26 @@ func (c *ShareConsumer) processBatch(stop, ctx context.Context, records []*kgo.R
 // tells a forced stop apart; the record's work and logs use its record ctx.
 func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) kgo.AckStatus {
 	rctx := c.recordContext(ctx, record)
+	startedAt := time.Now()
+	attempt := int(c.deliveryCount(record))
+	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, "consume", attempt))
+
 	timeout, expired := c.handlerTimeout(record)
 	if expired {
 		// The broker may already have handed the record to another member.
-		c.log.LogAttrs(rctx, slog.LevelWarn, "kafka record lock expiring, released unhandled", recordAttrs(record)...)
+		c.log.LogAttrs(obsCtx, slog.LevelWarn, "kafka record lock expiring, released unhandled", recordAttrs(record)...)
+		end(observe.Result{Outcome: observe.OutcomeDropped, Duration: time.Since(startedAt)})
 		return kgo.AckRelease
 	}
-	msg, stage, err := c.dispatch(ctx, rctx, record, timeout)
+	msg, stage, err := c.dispatch(ctx, obsCtx, record, timeout)
 	if err == nil {
+		end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
 		return kgo.AckAccept
 	}
 	if ctx.Err() != nil {
 		// A forced stop, not a failure of the record: deliver it again. A
 		// failure during a graceful Shutdown is decided as usual.
+		end(observe.Result{Outcome: observe.OutcomeDropped, Err: ctx.Err(), Duration: time.Since(startedAt)})
 		return kgo.AckRelease
 	}
 
@@ -259,25 +279,39 @@ func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) k
 		Record:  record,
 		Message: msg,
 		Err:     err,
-		Attempt: int(c.deliveryCount(record)),
+		Attempt: attempt,
 	}
-	action := c.policy.Decide(rctx, failure)
+	action := c.policy.Decide(obsCtx, failure)
 	failure.Final = action != ShareActionRelease ||
 		(c.cfg.deliveryLimit > 0 && failure.Attempt >= c.cfg.deliveryLimit)
-	c.observe(rctx, failure)
+	c.observe(obsCtx, failure)
 
 	switch action {
 	case ShareActionReject:
-		c.log.LogAttrs(rctx, slog.LevelError, "kafka message rejected", failureAttrs(failure)...)
+		c.log.LogAttrs(obsCtx, slog.LevelError, "kafka message rejected", failureAttrs(failure)...)
+		end(observe.Result{
+			Outcome:  outcomeForFinalFailure(err, observe.OutcomeDropped),
+			Err:      err,
+			Duration: time.Since(startedAt),
+			Final:    true,
+		})
 		return kgo.AckReject
 	case ShareActionAccept:
-		c.log.LogAttrs(rctx, slog.LevelError, "kafka message failure accepted", failureAttrs(failure)...)
+		c.log.LogAttrs(obsCtx, slog.LevelError, "kafka message failure accepted", failureAttrs(failure)...)
+		end(observe.Result{
+			Outcome:  outcomeForFinalFailure(err, observe.OutcomeDropped),
+			Err:      err,
+			Duration: time.Since(startedAt),
+			Final:    true,
+		})
 		return kgo.AckAccept
 	default:
 		if failure.Final {
-			c.log.LogAttrs(rctx, slog.LevelError, "kafka message released on last delivery", failureAttrs(failure)...)
+			c.log.LogAttrs(obsCtx, slog.LevelError, "kafka message released on last delivery", failureAttrs(failure)...)
+			end(observe.Result{Outcome: observe.OutcomeDropped, Err: err, Duration: time.Since(startedAt), Final: true})
 		} else {
-			c.log.LogAttrs(rctx, slog.LevelWarn, "kafka message released", failureAttrs(failure)...)
+			c.log.LogAttrs(obsCtx, slog.LevelWarn, "kafka message released", failureAttrs(failure)...)
+			end(observe.Result{Outcome: observe.OutcomeRetried, Err: err, Duration: time.Since(startedAt)})
 		}
 		return kgo.AckRelease
 	}
@@ -326,6 +360,6 @@ func (c *ShareConsumer) flush(ctx context.Context) {
 	if err := c.client.FlushAcks(flushCtx); err != nil {
 		wrapped := fmt.Errorf("%w: flush acks: %w", ErrCommitFailed, err)
 		c.observe(ctx, Error{Stage: StageCommit, Err: wrapped})
-		c.log.LogAttrs(ctx, slog.LevelError, "kafka acks flush failed", sloghelper.Error(wrapped))
+		c.log.LogAttrs(ctx, slog.LevelError, "kafka acks flush failed", logging.Error(wrapped))
 	}
 }

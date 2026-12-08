@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/observe"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -30,20 +31,20 @@ func failureAttrs(failure Error) []slog.Attr {
 	attrs := recordAttrs(failure.Record)
 	if failure.Message.Kind() != "" {
 		attrs = append(attrs,
-			slog.String("message_kind", string(failure.Message.Kind())),
-			slog.String("message_id", failure.Message.ID()),
+			slog.String(observe.AttrMessageKind, string(failure.Message.Kind())),
+			slog.String(observe.AttrMessageID, failure.Message.ID()),
 		)
 	}
 	return append(attrs,
 		slog.String("stage", string(failure.Stage)),
-		slog.Int("attempt", failure.Attempt),
-		slog.Bool("final", failure.Final),
-		sloghelper.Error(failure.Err),
+		slog.Int(observe.AttrAttempt, failure.Attempt),
+		slog.Bool(observe.AttrFinal, failure.Final),
+		logging.Error(failure.Err),
 	)
 }
 
 func millis(d time.Duration) slog.Attr {
-	return slog.Int64("elapsed_ms", d.Milliseconds())
+	return slog.Int64(observe.AttrElapsedMS, d.Milliseconds())
 }
 
 func durationMillis(key string, d time.Duration) slog.Attr {

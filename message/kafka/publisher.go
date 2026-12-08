@@ -2,8 +2,11 @@ package kafka
 
 import (
 	"context"
+	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
+	"github.com/go-jimu/components/retry"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -19,7 +22,8 @@ type publisher struct {
 // NewPublisher returns a message.Publisher that produces to Kafka through
 // client, which may be the consumer's client. Runtime composition owns and
 // closes the client; the publisher has no Close. It honors WithCodec,
-// WithTopicResolver, WithHeaderNames, and WithPublishRetry.
+// WithTopicResolver, WithHeaderNames, WithPublishRetry, WithPropagator, and
+// WithObserver.
 //
 // Publish maps the message to a record and produces it synchronously,
 // returning after the broker acknowledges it under the client's acks setting.
@@ -53,31 +57,62 @@ func (p *publisher) Publish(ctx context.Context, msg message.Message) error {
 		return ErrNilClient
 	}
 
+	startedAt := time.Now()
+	obsCtx, end := observe.Start(ctx, p.cfg.observer, observe.Operation{
+		Component: "message.kafka",
+		Action:    "publish",
+		Kind:      string(msg.Kind()),
+		Key:       msg.Key(),
+		ID:        msg.ID(),
+	})
+
 	record, err := messageToRecord(msg, p.cfg)
 	if err != nil {
+		end(observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: time.Since(startedAt), Final: true})
 		return err
 	}
+	injectRecordHeaders(obsCtx, p.cfg, msg, record)
 
 	attempts := p.cfg.publishRetry.maxAttempts
-	if attempts <= 0 {
-		attempts = 1
+	if attempts <= 1 {
+		err = p.client.ProduceSync(obsCtx, record).FirstErr()
+	} else {
+		err = retry.Do(obsCtx, func(ctx context.Context) error {
+			return p.client.ProduceSync(ctx, record).FirstErr()
+		},
+			retry.WithMaxAttempts(attempts),
+			retry.WithBackoff(p.cfg.publishRetry.backoff),
+			retry.WithIf(func(err error) bool { return err != nil }),
+		)
 	}
-	var publishErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		publishErr = p.client.ProduceSync(ctx, record).FirstErr()
-		if publishErr == nil {
-			return nil
-		}
-		if attempt == attempts {
-			break
-		}
-		if p.cfg.publishRetry.backoff != nil && p.cfg.publishRetry.sleep != nil {
-			if err := p.cfg.publishRetry.sleep(ctx, p.cfg.publishRetry.backoff(attempt)); err != nil {
-				return err
-			}
-		}
+	if err != nil {
+		end(observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: time.Since(startedAt), Final: true})
+		return err
 	}
-	return publishErr
+	end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
+	return nil
+}
+
+func injectRecordHeaders(ctx context.Context, cfg config, msg message.Message, record *kgo.Record) {
+	if cfg.propagator == nil || cfg.propagator == observe.NopPropagator() {
+		return
+	}
+	carrier := observe.Carrier{}
+	observe.Inject(ctx, cfg.propagator, carrier)
+	if len(carrier) == 0 {
+		return
+	}
+	reserved := reservedHeaders(cfg)
+	existing := msg.Headers()
+	for k, v := range carrier {
+		if _, isReserved := reserved[k]; isReserved {
+			continue
+		}
+		if _, hasHeader := existing[k]; hasHeader {
+			continue
+		}
+		record.Headers = appendHeader(record.Headers, k, v)
+	}
 }
 
 // NewClient calls kgo.NewClient. The options a consuming client needs are in

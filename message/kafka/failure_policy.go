@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 )
 
 // FailureAction is a FailurePolicy decision for one failed record.

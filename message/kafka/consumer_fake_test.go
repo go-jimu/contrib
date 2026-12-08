@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
 	testdata "github.com/go-jimu/components/encoding/testdata"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/retry"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 )
@@ -313,9 +314,9 @@ func newHarness(t *testing.T, policy FailurePolicy, opts ...Option) *testHarness
 	}
 	cfg := testConsumerConfig()
 	WithErrorObserver(h.observed.observe)(&cfg)
-	WithRetryBackoff(func(attempt int) time.Duration {
+	WithRetryBackoff(retry.BackoffFunc(func(attempt int) time.Duration {
 		return time.Duration(attempt) * 100 * time.Millisecond
-	})(&cfg)
+	}))(&cfg)
 	for _, opt := range opts {
 		opt(&cfg)
 	}

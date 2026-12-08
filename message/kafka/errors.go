@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -65,8 +65,6 @@ var (
 	ErrNilClient = errors.New("kafka client is nil")
 	// ErrNilRecord means a failure carried no source record.
 	ErrNilRecord = errors.New("kafka record is nil")
-	// ErrNilMessage is not returned by this version.
-	ErrNilMessage = errors.New("message is nil")
 	// ErrNilPayload means Publish received a message without a payload, or a
 	// payload resolver returned nil.
 	ErrNilPayload = errors.New("message payload is nil")
@@ -78,9 +76,6 @@ var (
 	// ErrNoPayloadResolver means NewConsumer or NewShareConsumer was called
 	// without WithPayloadResolver.
 	ErrNoPayloadResolver = errors.New("payload resolver is not configured")
-	// ErrUnhandledMessage is not returned by this version; an unhandled kind
-	// fails at StageUnhandled with message.ErrUnhandledKind.
-	ErrUnhandledMessage = errors.New("message is unhandled")
 	// ErrNilFailurePolicy means NewConsumer or NewShareConsumer received a nil
 	// policy.
 	ErrNilFailurePolicy = errors.New("kafka failure policy is nil")
@@ -109,7 +104,7 @@ var (
 
 // PanicError is the Error.Err of a recovered handler panic.
 // Value is what the handler passed to panic and Stack the goroutine stack at
-// the panic; read them with errors.As, for example to log the stack in an
+// the panic; read them with errors.AsType, for example to log the stack in an
 // ErrorObserver. It matches ErrHandlerPanic and, when Value is an error, that
 // error too. Error omits the stack.
 type PanicError struct {

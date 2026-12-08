@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 	"github.com/go-jimu/contrib/message/kafka"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
@@ -56,7 +56,7 @@ func ExampleRetryPolicy() {
 }
 
 // customerCreated is a message.Handler owned by a bounded context. It depends
-// on ddd/message only.
+// on components/message only.
 type customerCreated struct{}
 
 func (customerCreated) Listening() []message.Kind {
