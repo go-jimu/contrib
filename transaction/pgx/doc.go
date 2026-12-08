@@ -35,98 +35,69 @@
 //	}
 //
 // Inside Within, Session returns the transaction's Executor; outside, the
-// connection pool, on which each statement autocommits. Executor matches the
-// DBTX interface sqlc generates for pgx/v5, so a repository built on sqlc
-// passes it to the generated New: queries.New(session).
+// pool, on which each statement autocommits. A repository built on sqlc
+// passes the Executor to the generated New: queries.New(session). A statement
+// that must commit with the business data, such as an outbox record, uses
+// TxSession, which returns transaction.ErrNoTransaction outside a
+// transaction.
 //
-// The transaction's Executor runs statements only; the Manager commits and
-// rolls back, so repositories run no transaction control statements. A
-// repository that ends the transaction itself, by running COMMIT or ROLLBACK
-// through its Executor, ends it early: Session returns ErrSessionEnded for
-// later statements, and Within returns an error matching ErrSessionEnded, and
-// transaction.ErrOutcomeUnknown when fn returned nil. Treat it as an unknown
-// outcome: statements run after the transaction ended autocommitted. COMMIT
-// AND CHAIN leaves the connection in a new transaction, so the DB cannot
-// tell, and the statements before it commit whatever Within returns.
-//
-// A statement that must not run outside a transaction, such as an outbox
-// record that must commit with the business data, uses TxSession instead: it
-// returns transaction.ErrNoTransaction where Session would return the pool.
-//
-// The transaction package's "Repositories" section covers the rest: the
-// errors Session passes through, and WithinOrJoin for a write that must be
-// atomic on its own.
+// The Manager commits and rolls back; repositories run statements only. A
+// repository that runs COMMIT or ROLLBACK through its Executor ends the
+// transaction early, and its later statements autocommit: Session returns
+// ErrSessionEnded from then on, and Within's error matches it, with
+// transaction.ErrOutcomeUnknown when fn returned nil. COMMIT AND CHAIN goes
+// undetected.
 //
 // # Failed statements
 //
 // PostgreSQL aborts the whole transaction when one of its statements fails:
-// every later statement fails with SQLSTATE 25P02 (in_failed_sql_transaction)
-// until the transaction ends. Return the error of a failed statement from fn,
-// so Within rolls back. To try a statement that may fail, such as an insert
-// that may hit a unique key, write it so it cannot fail, such as INSERT ...
-// ON CONFLICT DO NOTHING, and read the affected rows.
-//
-// When fn swallows such an error and returns nil, the server answers COMMIT
-// with a rollback, and Within returns an error matching
-// pgx.ErrTxCommitRollback, as it returns fn's own error: the transaction
-// rolled back, and the bug is in fn.
+// every later statement fails with SQLSTATE 25P02 until the transaction ends.
+// Return a failed statement's error from fn. For an insert that may hit a
+// unique key, use INSERT ... ON CONFLICT DO NOTHING and read the affected
+// rows. A swallowed error surfaces at COMMIT as pgx.ErrTxCommitRollback; see
+// "Commit errors".
 //
 // # Conflicts
 //
 // The DB classifies SQLSTATE 40001 (serialization_failure), 40P01
-// (deadlock_detected), and 55P03 (lock_not_available, which lock_timeout and
-// NOWAIT raise) as conflicts; see the transaction package's "Conflict and
-// unknown outcome". PostgreSQL rolls the whole transaction back on each of
-// them, at a statement or at COMMIT, so running fn again may succeed.
+// (deadlock_detected), and 55P03 (lock_not_available, from lock_timeout and
+// NOWAIT) as conflicts. PostgreSQL rolls the whole transaction back on each,
+// at a statement or at COMMIT.
 //
 // # Commit errors
 //
-// The DB reports a failed COMMIT as rolled back, which keeps Within from
-// returning transaction.ErrOutcomeUnknown (see "Conflict and unknown
-// outcome" in package transaction), in three cases:
+// The DB reports a failed COMMIT as rolled back, so Within returns it as fn's
+// own error rather than transaction.ErrOutcomeUnknown, in three cases:
 //
-//   - the server answered COMMIT with a rollback (pgx.ErrTxCommitRollback);
+//   - the server answered COMMIT with a rollback (pgx.ErrTxCommitRollback),
+//     as after a swallowed statement error;
 //   - the server answered COMMIT with an error of severity ERROR, such as a
-//     deferred constraint that fails, or 40001, which Within then returns as
-//     transaction.ErrConflict;
-//   - COMMIT was never sent (pgconn.SafeToRetry), such as when the ctx of
-//     Within ended before it.
+//     failed deferred constraint, or 40001, a conflict;
+//   - COMMIT was never sent (pgconn.SafeToRetry), as when the ctx of Within
+//     ended before it.
 //
-// Every other COMMIT error leaves the outcome unknown: a network error or a
-// timeout, and a FATAL error, which a server that terminates the connection
-// while waiting for synchronous replication sends after committing locally.
+// Any other COMMIT error leaves the outcome unknown, a FATAL one included: a
+// server terminated while waiting for synchronous replication sends FATAL
+// after committing locally.
 //
 // # Isolation
 //
-// Transactions begin with the zero pgx.TxOptions by default: the server's
-// default isolation level, READ COMMITTED unless configured otherwise.
-// WithTxOptions sets other options for every transaction of the DB. Under
-// pgx.Serializable, PostgreSQL makes concurrent transactions behave as if
-// they ran one at a time, and fails a transaction that would break that,
-// mostly with SQLSTATE 40001, which Within returns as
-// transaction.ErrConflict: the caller runs fn again. It may report the same
-// anomaly as the error a constraint raises, such as 23505
-// (unique_violation), which Within returns as is.
+// Transactions begin with the zero pgx.TxOptions, the server's default
+// isolation level; WithTxOptions sets others for every transaction of the
+// DB. Under pgx.Serializable, PostgreSQL may report a serialization anomaly
+// as a constraint error, such as 23505, which Within returns as is.
 //
 // A use case that needs another isolation level than the rest gets a second
-// DB on the same pool, with its own Manager, and repositories built on that
-// second DB: a repository of the first DB returns
-// transaction.ErrForeignTransaction inside the second DB's transactions.
+// DB on the same pool and repositories built on that DB: a repository of the
+// first DB returns transaction.ErrForeignTransaction in the second DB's
+// transactions.
 //
 // # Context
 //
-// The transaction is bound to the ctx passed to Within: COMMIT runs on that
-// ctx, so when the ctx ends before COMMIT, COMMIT is never sent, the
-// connection closes, the server rolls back, and Within returns an error
-// matching the ctx's error, as it returns fn's own error. When the ctx ends
-// while COMMIT is in flight, Within reports transaction.ErrOutcomeUnknown.
-// Statements run on the ctx each repository passes, normally one derived
-// from it.
-//
-// ROLLBACK runs on a ctx that keeps the values of that ctx and ignores its
+// COMMIT runs on the ctx passed to Within; see "Commit errors" for that ctx
+// ending. ROLLBACK runs on a ctx that keeps its values and ignores its
 // cancellation, for at most five seconds, so a use case cancelled between
-// statements still returns its connection to the pool idle. A cancellation
-// that interrupts a statement makes pgx close the connection instead: the
-// server rolls back, and Within returns fn's error joined with the failed
-// ROLLBACK.
+// statements returns its connection to the pool idle. A cancellation that
+// interrupts a statement makes pgx close the connection instead: the server
+// rolls back, and Within returns fn's error joined with the failed ROLLBACK.
 package pgx

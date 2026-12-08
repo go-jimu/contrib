@@ -8,10 +8,7 @@ var (
 	ErrNilEngine = errors.New("xorm engine is nil")
 
 	// ErrSessionEnded means a repository ended the transaction's session
-	// itself, through Close, Commit, or Rollback, before the Manager did.
-	// Session returns it for later statements, and Within's error matches it.
-	// Statements run on that session after it ended may have autocommitted,
-	// so the outcome is unknown. See "Repositories".
+	// through Close, Commit, or Rollback. See "Repositories".
 	ErrSessionEnded = errors.New("xorm transaction session was ended by a repository")
 
 	// errCommitNotSent means Commit found the ctx of Within ended and rolled

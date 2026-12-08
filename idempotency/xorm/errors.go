@@ -11,8 +11,7 @@ var (
 	// digits, and underscores.
 	ErrInvalidTable = errors.New("idempotency xorm: table name is invalid")
 
-	// ErrTooLong means a scope, key, fingerprint, or
-	// owner has more characters than its column holds,
-	// which MySQL would cut instead of rejecting. See "Table".
+	// ErrTooLong means a scope, key, fingerprint, or owner is longer than its
+	// column. See "Table".
 	ErrTooLong = errors.New("idempotency xorm: value is longer than its column")
 )

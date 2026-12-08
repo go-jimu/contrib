@@ -12,8 +12,8 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
-// DefaultInstrumentationName is the default OpenTelemetry instrumentation
-// scope name used by NewTraceObserver and NewMetricObserver.
+// DefaultInstrumentationName is the default instrumentation scope name of
+// NewTraceObserver and NewMetricObserver.
 const DefaultInstrumentationName = "github.com/go-jimu/contrib/observe/otel"
 
 // TraceOption configures NewTraceObserver.
@@ -35,7 +35,7 @@ func defaultTraceConfig() traceConfig {
 }
 
 // WithTracerName sets the instrumentation scope name passed to
-// TracerProvider.Tracer. Empty values are ignored.
+// TracerProvider.Tracer; an empty name is ignored.
 func WithTracerName(name string) TraceOption {
 	return func(c *traceConfig) {
 		if name != "" {
@@ -52,8 +52,8 @@ func WithTracerOptions(opts ...trace.TracerOption) TraceOption {
 	}
 }
 
-// WithSpanName overrides how a span name is formatted from an Operation. Nil
-// functions are ignored.
+// WithSpanName sets how an Operation names its span; nil is ignored, and an
+// empty name falls back to the default. See "Tracing".
 func WithSpanName(fn func(observe.Operation) string) TraceOption {
 	return func(c *traceConfig) {
 		if fn != nil {
@@ -62,9 +62,8 @@ func WithSpanName(fn func(observe.Operation) string) TraceOption {
 	}
 }
 
-// WithSpanKind overrides how trace.SpanKind is chosen for an Operation, by
-// default from Operation.Role. A function returning SpanKindUnspecified
-// falls back to the default; nil functions are ignored.
+// WithSpanKind sets how an Operation picks its span kind; nil is ignored, and
+// SpanKindUnspecified falls back to the default. See "Tracing".
 func WithSpanKind(fn func(observe.Operation) trace.SpanKind) TraceOption {
 	return func(c *traceConfig) {
 		if fn != nil {
@@ -73,8 +72,9 @@ func WithSpanKind(fn func(observe.Operation) trace.SpanKind) TraceOption {
 	}
 }
 
-// NewTraceObserver returns an observe.Observer that creates an OpenTelemetry
-// span for each Operation. When tp is nil, otel.GetTracerProvider() is used.
+// NewTraceObserver returns an observe.Observer that starts a span per
+// Operation on tp, or on otel.GetTracerProvider() when tp is nil. See
+// "Tracing".
 func NewTraceObserver(tp trace.TracerProvider, opts ...TraceOption) observe.Observer {
 	cfg := defaultTraceConfig()
 	for _, opt := range opts {
@@ -161,8 +161,8 @@ func defaultSpanName(op observe.Operation) string {
 	}
 }
 
-// defaultSpanKind maps the Role the component set: the component knows
-// whether its work crosses a process boundary, so the Action is not guessed.
+// defaultSpanKind maps Role rather than guessing from Action: only the
+// component knows whether its work crosses a process boundary.
 func defaultSpanKind(op observe.Operation) trace.SpanKind {
 	switch op.Role {
 	case observe.RoleProducer:

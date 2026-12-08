@@ -8,20 +8,17 @@ import (
 	"github.com/go-jimu/components/lifecycle"
 )
 
-// backend is what Worker and Scheduler need of an asynq server or scheduler:
-// ping reaches Redis, start returns once the background loops run, and drain
-// blocks until they have stopped.
+// backend is what Worker and Scheduler need of asynq: start returns once the
+// background loops run, and drain blocks until they have stopped.
 type backend struct {
 	ping  func() error
 	start func() error
 	drain func()
 }
 
-// service runs a backend as a lifecycle.Service. asynq's own Start does not
-// block and its Shutdown waits for the drain, so no goroutine of this
+// service runs a backend as a lifecycle.Service. No goroutine of this
 // package runs while the backend serves: Start's ping and Shutdown's drain
-// each run on one only to honor their ctx. The backend does not stop on its
-// own, so service is no lifecycle.Exiter.
+// each get one only to honor their ctx.
 type service struct {
 	mu      sync.Mutex
 	started bool
@@ -31,8 +28,6 @@ type service struct {
 	drained chan struct{}
 }
 
-// startService pings Redis within ctx and then starts b. A failed Start
-// leaves s startable again.
 func (s *service) startService(ctx context.Context, b backend) error {
 	if ctx == nil {
 		ctx = context.Background()

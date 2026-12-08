@@ -13,12 +13,8 @@ import (
 	hibiken "github.com/hibiken/asynq"
 )
 
-// NewLogger adapts logger to asynq.Logger, for asynq.Config.Logger and
-// asynq.SchedulerOpts.Logger, so that asynq's own logs, such as Redis
-// connection errors, worker shutdown, and lease extensions, reach the same
-// place as the application's. Each record's source is the asynq function
-// that logged it. A nil logger means slog.Default(). See Logging in the
-// package documentation.
+// NewLogger adapts logger, or slog.Default() when nil, to asynq.Logger. Each
+// record's source is the asynq function that logged it. See "Logging".
 func NewLogger(logger *slog.Logger) hibiken.Logger {
 	if logger == nil {
 		logger = slog.Default()

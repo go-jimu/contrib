@@ -23,11 +23,10 @@
 // from it fits PostgreSQL's 63-byte limit. The name is unqualified: the
 // connection's search_path picks the schema.
 //
-// processed_at is a TIMESTAMPTZ at microsecond precision. Keys are TEXT in
-// the "C" collation: byte order, case-sensitive, and immune to operating
-// system collation changes. A key longer than 191 characters fails its CHECK
-// constraint with SQLSTATE 23514; VARCHAR(191) would instead cut a key whose
-// excess is spaces, merging two keys into one.
+// processed_at is a TIMESTAMPTZ at microsecond precision. Keys are TEXT
+// COLLATE "C", compared byte for byte. A key longer than 191 characters fails
+// its CHECK constraint with SQLSTATE 23514, where VARCHAR(191) would cut it
+// when the excess is spaces and report another message as a duplicate.
 //
 // Create the table from one caller, such as a migration: concurrent CREATE
 // TABLE IF NOT EXISTS statements can fail in PostgreSQL.
@@ -35,12 +34,10 @@
 // # Deduplication
 //
 // Record runs INSERT ... ON CONFLICT (consumer, message_id) DO NOTHING and
-// returns inbox.ErrDuplicate when it inserted no row. The statement never
-// fails on a duplicate, so the transaction stays committable; any other
-// error, such as an overlong key, aborts it and comes back as is. A
-// concurrent transaction recording the same key waits for the first one to
-// end: it returns inbox.ErrDuplicate when the first committed, and inserts
-// when the first rolled back. Under pgx.RepeatableRead or pgx.Serializable,
-// it may instead fail with SQLSTATE 40001, which Within returns as
-// transaction.ErrConflict.
+// returns inbox.ErrDuplicate when it inserted no row, leaving the transaction
+// committable; any other error, such as an overlong key, aborts it. A
+// concurrent Record of the same key waits for the first transaction: it
+// returns inbox.ErrDuplicate when that one committed and inserts when it
+// rolled back. Under pgx.RepeatableRead or pgx.Serializable it may fail with
+// SQLSTATE 40001 instead, a conflict.
 package pgx

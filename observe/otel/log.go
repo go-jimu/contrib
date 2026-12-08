@@ -8,12 +8,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Compile-time check: LogAttrs satisfies logging.HandleFunc directly.
 var _ logging.HandleFunc = LogAttrs
 
-// LogAttrs is a logging.HandleFunc that adds trace_id and span_id from the
-// active OpenTelemetry span in ctx to record. Pass it to
-// logging.Apply(logging.WithHandleFunc(otel.LogAttrs)).
+// LogAttrs is a logging.HandleFunc that adds trace_id and span_id of ctx's
+// active span to record.
 func LogAttrs(ctx context.Context, record *slog.Record) {
 	if ctx == nil || record == nil {
 		return
@@ -28,9 +26,9 @@ func LogAttrs(ctx context.Context, record *slog.Record) {
 	)
 }
 
-// ContinueTrace returns ctx carrying the valid trace.SpanContext of from, or
-// ctx unchanged when from carries none. It copies only the span context: no
-// other values and no cancellation from from.
+// ContinueTrace returns ctx carrying the valid SpanContext of from, without
+// from's cancellation or other values, or ctx unchanged when from carries
+// none.
 func ContinueTrace(ctx, from context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()

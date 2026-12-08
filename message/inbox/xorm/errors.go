@@ -11,7 +11,7 @@ var (
 	// digits, and underscores.
 	ErrInvalidTable = errors.New("inbox xorm: table name is invalid")
 
-	// ErrTooLong means a consumer or message ID has more characters than its column holds,
-	// which MySQL would cut instead of rejecting. See "Table".
+	// ErrTooLong means a consumer or message ID is longer than its column.
+	// See "Table".
 	ErrTooLong = errors.New("inbox xorm: value is longer than its column")
 )

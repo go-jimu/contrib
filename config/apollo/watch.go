@@ -111,7 +111,8 @@ func newWatcher(a *apollo) (config.Watcher, error) {
 	}, nil
 }
 
-// Next will be blocked until the Stop method is called
+// Next waits for a change and returns the changed namespace; after Stop it
+// returns the context error.
 func (w *watcher) Next() ([]*config.KeyValue, error) {
 	select {
 	case kv := <-w.out:

@@ -15,51 +15,47 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// Option is kubernetes option.
+// Option configures NewSource.
 type Option func(*options)
 
 type options struct {
-	// kubernetes namespace
-	Namespace string
-	// kubernetes labelSelector example `app=test`
+	Namespace     string
 	LabelSelector string
-	// kubernetes fieldSelector example `app=test`
 	FieldSelector string
-	// set KubeConfig out-of-cluster Use outside cluster
-	KubeConfig string
-	// set master url
-	Master string
+	KubeConfig    string
+	Master        string
 }
 
-// Namespace with kubernetes namespace.
+// Namespace sets the namespace of the ConfigMaps to load; it is required.
 func Namespace(ns string) Option {
 	return func(o *options) {
 		o.Namespace = ns
 	}
 }
 
-// LabelSelector with kubernetes label selector.
+// LabelSelector selects ConfigMaps by label, such as app=test.
 func LabelSelector(label string) Option {
 	return func(o *options) {
 		o.LabelSelector = label
 	}
 }
 
-// FieldSelector with kubernetes field selector.
+// FieldSelector selects ConfigMaps by field, such as metadata.name=app.
 func FieldSelector(field string) Option {
 	return func(o *options) {
 		o.FieldSelector = field
 	}
 }
 
-// KubeConfig with kubernetes config.
+// KubeConfig sets the kubeconfig file, for running outside the cluster.
+// Without it the source uses the in-cluster config.
 func KubeConfig(config string) Option {
 	return func(o *options) {
 		o.KubeConfig = config
 	}
 }
 
-// Master with kubernetes master.
+// Master sets the API server URL, used with KubeConfig.
 func Master(master string) Option {
 	return func(o *options) {
 		o.Master = master
@@ -71,7 +67,8 @@ type kube struct {
 	client kubernetes.Interface
 }
 
-// NewSource new a kubernetes config source.
+// NewSource returns the config.Source of the selected ConfigMaps: each data
+// entry becomes a key namespace/name/entry.
 func NewSource(opts ...Option) config.Source {
 	op := options{}
 	for _, o := range opts {

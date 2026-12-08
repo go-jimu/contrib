@@ -27,8 +27,8 @@ const keyLength = 191
 
 var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
-// Store is an inbox.Store in a MySQL table of db; see the package
-// documentation. Its methods are safe for concurrent use.
+// Store is an inbox.Store in a MySQL table of db. Its methods are safe for
+// concurrent use.
 type Store struct {
 	db    *jimuxorm.DB
 	table string
@@ -83,10 +83,7 @@ func (s *Store) CreateTable(ctx context.Context) error {
 	return err
 }
 
-// Record implements inbox.Store: it writes through db.TxSession, so it returns
-// transaction.ErrNoTransaction outside a transaction and
-// transaction.ErrForeignTransaction in another DB's. On a duplicate key it
-// returns inbox.ErrDuplicate while leaving the transaction committable.
+// Record implements inbox.Store in ctx's transaction. See "Deduplication".
 func (s *Store) Record(ctx context.Context, consumer, messageID string, processedAt time.Time) error {
 	session, err := s.db.TxSession(ctx)
 	if err != nil {

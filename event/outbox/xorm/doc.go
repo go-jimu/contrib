@@ -25,8 +25,19 @@
 //	FROM outbox_records WHERE status = 3 ORDER BY created_at;
 //
 // Status values are those of outbox.Status: 1 pending, 2 done, 3 failed.
+// Retry and Fail cut the cause to 65535 bytes on a rune boundary, which
+// fits last_error even in tables an earlier release created as TEXT, where a
+// longer cause fails with MySQL error 1406.
 //
-// Record IDs hold 64 characters, and handlers and lease owners 191. A longer
-// value fails with ErrTooLong before it reaches MySQL, which would cut
-// excess trailing spaces even in strict mode.
+// Record IDs, handlers, and lease owners compare byte for byte, in the
+// utf8mb4_0900_bin collation. Record IDs hold 64 characters, and handlers
+// and lease owners 191: a longer value fails with ErrTooLong before it
+// reaches MySQL, which would cut excess trailing spaces even in strict mode.
+//
+// # Transactions
+//
+// Insert writes in ctx's transaction and returns
+// transaction.ErrNoTransaction outside one. Claim runs in a transaction of
+// its own. Every other method joins ctx's transaction when there is one, as
+// outbox.MarkDone needs of Advance, and otherwise autocommits.
 package xorm

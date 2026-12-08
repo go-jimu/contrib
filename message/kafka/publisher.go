@@ -24,15 +24,14 @@ type publisher struct {
 
 // NewPublisher returns a message.Publisher that produces to Kafka through
 // client, which may be the consumer's client. Runtime composition owns and
-// closes the client; the publisher has no Close. It honors WithCodec,
-// WithTopicResolver, WithHeaderNames, WithPublishRetry, WithPropagator, and
-// WithObserver.
+// closes the client; the publisher has no Close.
 //
-// Publish maps the message to a record and produces it synchronously,
-// returning after the broker acknowledges it under the client's acks setting.
-// It returns ErrNilClient for a nil client, ErrNilPayload or ErrNoTopic (or the
-// resolver's error) before producing, and otherwise the last franz-go produce
-// error. Publish is safe for concurrent use.
+// Publish maps the message to a record (see "Mapping") and produces it
+// synchronously, returning after the broker acknowledges it under the
+// client's acks setting. It returns ErrNilClient for a nil client,
+// ErrNilPayload or ErrNoTopic (or the resolver's error) before producing, and
+// otherwise the last franz-go produce error. Publish is safe for concurrent
+// use.
 func NewPublisher(client *kgo.Client, opts ...Option) message.Publisher {
 	cfg := defaultConfig()
 	for _, opt := range opts {
@@ -152,8 +151,8 @@ func injectRecordHeaders(ctx context.Context, cfg config, msg message.Message, r
 	}
 }
 
-// NewClient calls kgo.NewClient. The options a consuming client needs are in
-// Runtime composition in the package documentation.
+// NewClient calls kgo.NewClient. See "Runtime composition" for the options a
+// consuming client needs.
 func NewClient(opts ...kgo.Opt) (*kgo.Client, error) {
 	return kgo.NewClient(opts...)
 }

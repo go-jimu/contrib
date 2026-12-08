@@ -19,15 +19,11 @@ const (
 	sqlStateLockNotAvailable     = "55P03"
 )
 
-// rollbackTimeout bounds the ROLLBACK the Manager asks for, which runs on a
-// ctx that ignores the cancellation of the ctx passed to Within. See
-// "Context".
+// rollbackTimeout bounds ROLLBACK. See "Context".
 const rollbackTimeout = 5 * time.Second
 
-// Executor runs the statements of one repository call: the transaction's, or
-// the connection pool's outside a transaction. *pgxpool.Pool and pgx.Tx both
-// implement it, and its methods match the DBTX interface sqlc generates for
-// pgx/v5, so generated queries take it as is. See "Repositories".
+// Executor runs a repository's statements; it matches the DBTX interface sqlc
+// generates for pgx/v5. See "Repositories".
 type Executor interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
@@ -41,9 +37,9 @@ var (
 	_ Executor = (pgx.Tx)(nil)
 )
 
-// DB is one database for go-jimu: the pgx connection pool and the
-// transaction.Manager that runs transactions on it. See "Runtime
-// composition". Its methods are safe for concurrent use.
+// DB is one database: its pool and the transaction.Manager that runs
+// transactions on it. See "Runtime composition". Its methods are safe for
+// concurrent use.
 type DB struct {
 	pool    *pgxpool.Pool
 	manager *transaction.Manager
@@ -52,10 +48,8 @@ type DB struct {
 // Option configures New.
 type Option func(*driver)
 
-// WithTxOptions sets the options every transaction of the DB begins with,
-// such as pgx.TxOptions{IsoLevel: pgx.Serializable}. The default is the
-// zero pgx.TxOptions: the server's default isolation level, READ COMMITTED
-// unless configured otherwise. See "Isolation".
+// WithTxOptions sets the options every transaction of the DB begins with.
+// See "Isolation".
 func WithTxOptions(opts pgx.TxOptions) Option {
 	return func(d *driver) { d.options = opts }
 }
@@ -78,21 +72,17 @@ func New(pool *pgxpool.Pool, opts ...Option) (*DB, error) {
 	return &DB{pool: pool, manager: manager}, nil
 }
 
-// Manager returns the transaction.Manager of this database. See "Runtime
-// composition".
+// Manager returns the transaction.Manager of this database.
 func (db *DB) Manager() *transaction.Manager {
 	return db.manager
 }
 
-// Session returns the Executor for one repository statement. See
-// "Repositories". It returns:
-//   - the transaction's Executor when ctx is in this database's transaction;
-//   - the connection pool when ctx is in no transaction;
-//   - transaction.ErrForeignTransaction or transaction.ErrTransactionDone,
-//     unwrapped, for a ctx in another database's transaction or in an ended
-//     one;
-//   - an error matching transaction.ErrTransactionDone and ErrSessionEnded
-//     when a repository has ended the transaction itself.
+// Session returns the Executor for one repository statement: the
+// transaction's when ctx is in this database's transaction, the pool when ctx
+// is in none. It returns transaction.ErrForeignTransaction and
+// transaction.ErrTransactionDone unwrapped, the latter joined with
+// ErrSessionEnded after a repository ended the transaction. See
+// "Repositories".
 func (db *DB) Session(ctx context.Context) (Executor, error) {
 	session, err := db.TxSession(ctx)
 	if errors.Is(err, transaction.ErrNoTransaction) {
@@ -101,10 +91,9 @@ func (db *DB) Session(ctx context.Context) (Executor, error) {
 	return session, err
 }
 
-// TxSession returns the transaction's Executor, for a statement that must run
-// inside a transaction, such as an outbox Store's insert. See "Repositories".
-// It returns the errors of Session, and transaction.ErrNoTransaction,
-// unwrapped, when ctx is in no transaction.
+// TxSession is Session for a statement that must run in a transaction: it
+// returns transaction.ErrNoTransaction, unwrapped, where Session would return
+// the pool.
 func (db *DB) TxSession(ctx context.Context) (Executor, error) {
 	current, err := db.manager.Current(ctx)
 	if err != nil {
@@ -118,9 +107,8 @@ func (db *DB) TxSession(ctx context.Context) (Executor, error) {
 	return t.executor, nil
 }
 
-// IsConflict reports whether err carries one of the SQLSTATE codes 40001
-// (serialization_failure), 40P01 (deadlock_detected), or 55P03
-// (lock_not_available). See "Conflicts".
+// IsConflict reports whether err carries a SQLSTATE the DB classifies as a
+// conflict. See "Conflicts".
 func IsConflict(err error) bool {
 	pgErr, ok := errors.AsType[*pgconn.PgError](err)
 	if !ok {
@@ -199,9 +187,8 @@ func (t *tx) Rollback() error {
 	return t.rollback()
 }
 
-// rollback ends the transaction even when the ctx passed to Within has
-// ended, so the connection goes back to the pool idle; ROLLBACK outside a
-// transaction block only draws a server warning.
+// rollback ends the transaction even after the ctx passed to Within ended.
+// ROLLBACK outside a transaction block only draws a server warning.
 func (t *tx) rollback() error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.ctx), rollbackTimeout)
 	defer cancel()

@@ -38,8 +38,8 @@ const indexSuffix = "_expires_idx"
 // PostgreSQL's 63-byte identifier limit.
 var tableName = regexp.MustCompile(fmt.Sprintf(`^[a-z_][a-z0-9_]{0,%d}$`, 62-len(indexSuffix)))
 
-// Store is an idempotency.Store in a PostgreSQL table of db; see the package
-// documentation. Its methods are safe for concurrent use.
+// Store is an idempotency.Store in a PostgreSQL table of db. Its methods are
+// safe for concurrent use.
 type Store struct {
 	db    *jimupgx.DB
 	table string
@@ -106,9 +106,7 @@ func (s *Store) CreateTable(ctx context.Context) error {
 
 const columns = "scope, idem_key, fingerprint, status, response, owner, attempt, lease_until, created_at, updated_at, expires_at"
 
-// Acquire implements idempotency.Store on transaction.Detach(ctx), so it
-// commits outside any caller transaction while keeping ctx's values, deadline,
-// and cancellation. See "Acquiring".
+// Acquire implements idempotency.Store. See "Transactions" and "Acquiring".
 func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (idempotency.AcquireResult, error) {
 	if req.Scope == "" {
 		return idempotency.AcquireResult{}, idempotency.ErrEmptyScope
@@ -232,10 +230,8 @@ func (s *Store) acquireExisting(ctx context.Context, req idempotency.AcquireRequ
 	return newLease(&rec), err
 }
 
-// Complete implements idempotency.Store: on db.Session, it joins ctx's
-// transaction when present, holding the row lock until commit or rollback,
-// returns transaction.ErrForeignTransaction in another DB's, and returns
-// idempotency.ErrLeaseLost when lease no longer matches an in-progress record.
+// Complete implements idempotency.Store in ctx's transaction when there is
+// one. See "Acquiring".
 func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response []byte, expiresAt time.Time) error {
 	session, err := s.db.Session(ctx)
 	if err != nil {
@@ -255,8 +251,7 @@ func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response 
 	return nil
 }
 
-// Release implements idempotency.Store on transaction.Detach(ctx), like
-// Acquire, and deletes an in-progress record fenced by lease.
+// Release implements idempotency.Store. See "Transactions".
 func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
 	ctx = transaction.Detach(ctx)
 	session, err := s.db.Session(ctx)
@@ -276,10 +271,8 @@ func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
 	return nil
 }
 
-// Purge implements idempotency.Store on transaction.Detach(ctx), like
-// Acquire, deleting expired records in batches while preserving active
-// unexpired leases. A batch skips the records another transaction has
-// locked, such as one whose Complete is committing.
+// Purge implements idempotency.Store in batches. A batch skips the records
+// another transaction has locked, such as one whose Complete is committing.
 func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
 	ctx = transaction.Detach(ctx)
 	query := fmt.Sprintf(`WITH doomed AS MATERIALIZED (

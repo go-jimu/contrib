@@ -35,8 +35,8 @@ const (
 
 var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
-// Store is an idempotency.Store in a MySQL table of db; see the package
-// documentation. Its methods are safe for concurrent use.
+// Store is an idempotency.Store in a MySQL table of db. Its methods are safe
+// for concurrent use.
 type Store struct {
 	db    *jimuxorm.DB
 	table string
@@ -115,9 +115,7 @@ type row struct {
 
 const columns = "scope, idem_key, fingerprint, status, response, owner, attempt, lease_until, created_at, updated_at, expires_at"
 
-// Acquire implements idempotency.Store on transaction.Detach(ctx), so it
-// commits outside any caller transaction while keeping ctx's values, deadline,
-// and cancellation. See the package documentation for the locking strategy.
+// Acquire implements idempotency.Store. See "Transactions" and "Acquiring".
 func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (idempotency.AcquireResult, error) {
 	if req.Scope == "" {
 		return idempotency.AcquireResult{}, idempotency.ErrEmptyScope
@@ -146,9 +144,7 @@ func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (id
 	expiresAtUs := micros(req.ExpiresAt)
 
 	for range maxAcquireRetries {
-		// Step 1: autocommit INSERT. Taking the fresh-key path without an open
-		// SELECT ... FOR UPDATE transaction prevents InnoDB gap-lock and
-		// S->X lock upgrade deadlocks under concurrent acquires.
+		// Step 1: autocommit INSERT. See "Acquiring".
 		inserted, insertedRow, err := s.tryInsert(detached, req, nowUs, leaseUntilUs, expiresAtUs)
 		if err != nil {
 			if isMySQLDeadlock(err) && detached.Err() == nil {
@@ -345,10 +341,8 @@ func (s *Store) acquireExisting(
 	return res, retryAcquire, err
 }
 
-// Complete implements idempotency.Store: on db.Session, it joins ctx's
-// transaction when present (holding the row lock until commit or rollback),
-// returns transaction.ErrForeignTransaction in another DB's, and returns
-// idempotency.ErrLeaseLost when lease no longer matches an in-progress record.
+// Complete implements idempotency.Store in ctx's transaction when there is
+// one. See "Acquiring".
 func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response []byte, expiresAt time.Time) error {
 	session, err := s.db.Session(ctx)
 	if err != nil {
@@ -377,8 +371,7 @@ func (s *Store) Complete(ctx context.Context, lease idempotency.Lease, response 
 	return nil
 }
 
-// Release implements idempotency.Store on transaction.Detach(ctx), like
-// Acquire, and deletes an in-progress record fenced by lease.
+// Release implements idempotency.Store. See "Transactions".
 func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
 	session, err := s.db.Session(transaction.Detach(ctx))
 	if err != nil {
@@ -405,9 +398,7 @@ func (s *Store) Release(ctx context.Context, lease idempotency.Lease) error {
 	return nil
 }
 
-// Purge implements idempotency.Store on transaction.Detach(ctx), like
-// Acquire, deleting expired records in batches while preserving active
-// unexpired leases.
+// Purge implements idempotency.Store in batches. See "Transactions".
 func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
 	detached := transaction.Detach(ctx)
 	query := fmt.Sprintf(

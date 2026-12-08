@@ -17,14 +17,14 @@ type options struct {
 	dataID string
 }
 
-// WithGroup With nacos config group.
+// WithGroup sets the Nacos config group.
 func WithGroup(group string) Option {
 	return func(o *options) {
 		o.group = group
 	}
 }
 
-// WithDataID With nacos config data id.
+// WithDataID sets the Nacos data ID.
 func WithDataID(dataID string) Option {
 	return func(o *options) {
 		o.dataID = dataID

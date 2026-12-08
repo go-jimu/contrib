@@ -28,8 +28,7 @@ const purgeBatch = 1000
 // PostgreSQL's 65535 bind parameters.
 const insertBatch = 1000
 
-// maxLastErrorBytes caps the last_error Retry and Fail store, so an
-// oversized cause never bloats the row.
+// maxLastErrorBytes caps the last_error column. See "Table".
 const maxLastErrorBytes = 65535
 
 // Status values inlined into statements, so the planner matches them to the
@@ -47,8 +46,8 @@ var indexSuffixes = []string{"_pending_idx", "_failed_idx", "_done_idx"}
 // suffix, fits PostgreSQL's 63-byte identifier limit.
 var tableName = regexp.MustCompile(fmt.Sprintf(`^[a-z_][a-z0-9_]{0,%d}$`, 62-len("_pending_idx")))
 
-// Store is an outbox.Store in a PostgreSQL table of db; see the package
-// documentation. Its methods are safe for concurrent use.
+// Store is an outbox.Store in a PostgreSQL table of db. Its methods are safe
+// for concurrent use.
 type Store struct {
 	db    *jimupgx.DB
 	table string
@@ -131,8 +130,7 @@ type storedEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// Insert implements outbox.Store: it writes through db.TxSession, so it
-// returns transaction.ErrNoTransaction outside a transaction.
+// Insert implements outbox.Store. See "Transactions".
 func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 	session, err := s.db.TxSession(ctx)
 	if err != nil {
@@ -163,8 +161,7 @@ func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 }
 
 // Claim implements outbox.Store in one statement, which locks the due
-// records with FOR UPDATE SKIP LOCKED and leases them. On db.Session, it
-// commits on its own when ctx is in no transaction.
+// records with FOR UPDATE SKIP LOCKED and leases them.
 func (s *Store) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Record, error) {
 	if len(req.Handlers) == 0 || req.Limit <= 0 {
 		return nil, nil
@@ -196,9 +193,7 @@ RETURNING %[3]s`, quote(s.table), pending, qualified("r", columns))
 	return records, nil
 }
 
-// Advance implements outbox.Store: on db.Session, it joins the transaction
-// ctx is in, where its row lock holds the record until that transaction
-// ends, and returns transaction.ErrForeignTransaction in another DB's.
+// Advance implements outbox.Store. See "Transactions".
 func (s *Store) Advance(ctx context.Context, lease outbox.Lease, progress int) error {
 	return s.fenced(ctx, lease, "progress = GREATEST(progress, $1)", progress)
 }
@@ -408,10 +403,8 @@ func encodeTrace(r outbox.Record) (any, error) {
 	return string(b), nil
 }
 
-// sanitize makes a cause storable in a TEXT column: valid UTF-8 without NUL
-// bytes, which PostgreSQL rejects, cut to maxLastErrorBytes on a rune
-// boundary. A cause the database refused would leave the record leased
-// until its lease expired, to fail the same way on the next attempt.
+// sanitize makes a cause storable: valid UTF-8 without NUL bytes, cut to
+// maxLastErrorBytes on a rune boundary. See "Table".
 func sanitize(s string) string {
 	s = strings.ToValidUTF8(s, "�")
 	s = strings.ReplaceAll(s, "\x00", "�")

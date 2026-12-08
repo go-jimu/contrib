@@ -22,8 +22,7 @@ const DefaultTable = "outbox_records"
 // holds locks briefly.
 const purgeBatch = 1000
 
-// maxLastErrorBytes caps last_error stored by Retry and Fail so oversized error
-// payloads never fail with MySQL 1406 (including on tables created with TEXT).
+// maxLastErrorBytes caps the last_error column. See "Table".
 const maxLastErrorBytes = 65535
 
 // Character lengths of the id column and of the handler and lease_owner
@@ -35,8 +34,8 @@ const (
 
 var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
-// Store is an outbox.Store in a MySQL table of db; see the package
-// documentation. Its methods are safe for concurrent use.
+// Store is an outbox.Store in a MySQL table of db. Its methods are safe for
+// concurrent use.
 type Store struct {
 	db    *jimuxorm.DB
 	table string
@@ -127,8 +126,7 @@ type storedEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// Insert implements outbox.Store: it writes through db.TxSession, so it
-// returns transaction.ErrNoTransaction outside a transaction.
+// Insert implements outbox.Store. See "Transactions".
 func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 	session, err := s.db.TxSession(ctx)
 	if err != nil {
@@ -199,9 +197,7 @@ func (s *Store) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Re
 	return claimed, nil
 }
 
-// Advance implements outbox.Store: on db.Session, it joins the transaction
-// ctx is in, where its row lock holds the record until that transaction
-// ends, and returns transaction.ErrForeignTransaction in another DB's.
+// Advance implements outbox.Store. See "Transactions".
 func (s *Store) Advance(ctx context.Context, lease outbox.Lease, progress int) error {
 	return s.fenced(ctx, lease, "progress = GREATEST(progress, ?)", progress)
 }
@@ -303,9 +299,8 @@ func (s *Store) Failed(ctx context.Context, limit int) ([]outbox.Record, error) 
 }
 
 // fenced applies set to the record while lease holds, and returns
-// outbox.ErrLeaseLost otherwise. GREATEST(updated_at + 1, ?) guarantees
-// updated_at strictly advances even within the same microsecond, so MySQL
-// reports the row as affected whenever the lease matched.
+// outbox.ErrLeaseLost otherwise. GREATEST(updated_at + 1, ?) always changes
+// the row, since MySQL counts only changed rows as affected.
 func (s *Store) fenced(ctx context.Context, lease outbox.Lease, set string, args ...any) error {
 	query := fmt.Sprintf("UPDATE `%s` SET %s, updated_at = GREATEST(updated_at + 1, ?) WHERE id = ? AND status = ? AND lease_owner = ? AND attempts = ?",
 		s.table, set)

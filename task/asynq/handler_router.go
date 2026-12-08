@@ -9,10 +9,9 @@ import (
 	hibiken "github.com/hibiken/asynq"
 )
 
-// HandlerRouter is an asynq.Handler that converts asynq tasks to component
-// tasks and routes them to registered handlers. Use it to serve task handlers
-// from an asynq.Server you build and start yourself; Worker uses one
-// internally. It is safe for concurrent use.
+// HandlerRouter is the asynq.Handler inside Worker, for serving task
+// handlers from an asynq.Server you start yourself. It is safe for concurrent
+// use.
 type HandlerRouter struct {
 	router   *task.Router
 	metadata executionMetadataSource
@@ -41,10 +40,8 @@ func (r *HandlerRouter) Register(handler task.Handler) error {
 }
 
 // ProcessTask converts at, stores task.ExecutionInfo in ctx, and runs the
-// handler for its kind. It returns the handler's error; an error wrapping
-// task.ErrPermanent is returned wrapped with asynq.SkipRetry as well, so asynq
-// archives the task without retrying. A kind with no handler returns
-// task.ErrUnhandledKind, and a nil task ErrNilTask.
+// handler for its kind. It returns the handler's error, task.ErrUnhandledKind,
+// or ErrNilTask. See "Mapping" and "Processing outcomes".
 func (r *HandlerRouter) ProcessTask(ctx context.Context, at *hibiken.Task) error {
 	if ctx == nil {
 		ctx = context.Background()

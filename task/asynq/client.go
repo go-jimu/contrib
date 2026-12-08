@@ -46,18 +46,15 @@ var _ task.Enqueuer = (*Client)(nil)
 type ClientOption func(*Client)
 
 // WithArchivedReplacement makes Enqueue reclaim a task ID that an archived
-// task holds: it deletes that task and enqueues again, logging the
-// replacement at Warn with the archived task's last error. Without it an
-// archived failure keeps its ID, and every later enqueue of that ID returns
-// task.ErrDuplicate until an operator deletes it; see "Task ID and
-// duplicates". inspector reads the queues the Client enqueues into, and
-// Client.Close closes it. A nil logger means slog.Default().
+// task holds, logging the replacement at Warn with the archived task's last
+// error; see "Task ID and duplicates". inspector reads the queues the Client
+// enqueues into, and Client.Close closes it. A nil logger means
+// slog.Default().
 //
-// Caveats from asynq's Redis implementation: avoid combining this option with
-// task.WithUnique when changing the payload under the same ID (asynq records
-// the new uniqueness lock before checking ID conflict), and avoid concurrent
-// replacements of the same ID (Inspector.DeleteTask is not conditional on
-// archived state).
+// asynq's Redis implementation sets two limits. With task.WithUnique, keep
+// the payload under an ID unchanged: asynq takes the new uniqueness lock
+// before it checks the ID. Replace an ID from one caller at a time:
+// Inspector.DeleteTask deletes the task in any state.
 func WithArchivedReplacement(inspector *hibiken.Inspector, logger *slog.Logger) ClientOption {
 	return func(c *Client) {
 		if inspector != nil {
@@ -76,8 +73,7 @@ func NewClient(client *hibiken.Client, opts ...ClientOption) *Client {
 	return newClient(enqueue, opts...)
 }
 
-// NewRedisClient creates an asynq client for conn and wraps it. Call Close
-// when the process stops enqueueing.
+// NewRedisClient creates an asynq client for conn and wraps it.
 func NewRedisClient(conn hibiken.RedisConnOpt, opts ...ClientOption) *Client {
 	return NewClient(hibiken.NewClient(conn), opts...)
 }
@@ -95,15 +91,12 @@ func newClient(client enqueueClient, opts ...ClientOption) *Client {
 	return c
 }
 
-// Enqueue stores t in asynq with opts, without validating opts; see the
-// package documentation for the mapping and for unvalidated policies.
-//
-// It returns nil once Redis has stored the task; an error matching
-// task.ErrDuplicate when t.ID() is still kept in its queue (also matching
-// asynq.ErrTaskIDConflict) or when WithUnique suppresses a duplicate (also
-// matching asynq.ErrDuplicateTask); task.ErrEmptyKind; ErrNilClient; or an
-// asynq or Redis error. With WithArchivedReplacement, an ID or uniqueness lock
-// held by an archived task with the same ID does not count as kept.
+// Enqueue stores t in asynq with opts, unvalidated; see "Mapping". It returns
+// nil once Redis has stored the task; an error matching task.ErrDuplicate and
+// asynq.ErrTaskIDConflict when t.ID() is held, or task.ErrDuplicate and
+// asynq.ErrDuplicateTask when WithUnique suppresses a duplicate (see "Task ID
+// and duplicates"); task.ErrEmptyKind; ErrNilClient; or an asynq or Redis
+// error.
 func (c *Client) Enqueue(ctx context.Context, t task.Task, opts ...task.EnqueueOption) error {
 	_, err := c.EnqueueInfo(ctx, t, opts...)
 	return err
@@ -141,8 +134,6 @@ func (c *Client) EnqueueInfo(ctx context.Context, t task.Task, opts ...task.Enqu
 			}
 		}
 	}
-	// An ID conflict and a WithUnique duplicate both mean the work is already
-	// queued; the asynq error stays in the chain for callers that check it.
 	if isDuplicate(err) {
 		return nil, fmt.Errorf("%w: %w", task.ErrDuplicate, err)
 	}
@@ -153,9 +144,8 @@ func isDuplicate(err error) bool {
 	return errors.Is(err, hibiken.ErrTaskIDConflict) || errors.Is(err, hibiken.ErrDuplicateTask)
 }
 
-// reclaimArchived deletes the archived task holding t's ID (or matching t's
-// uniqueness key when cause is ErrDuplicateTask), and reports whether the ID
-// was freed to retry the enqueue.
+// reclaimArchived deletes the archived task holding t's ID, and reports
+// whether the enqueue may be retried.
 func (c *Client) reclaimArchived(ctx context.Context, t task.Task, cause error) (*hibiken.TaskInfo, bool) {
 	if c.archived == nil || t.ID() == "" {
 		return nil, false
@@ -168,10 +158,9 @@ func (c *Client) reclaimArchived(ctx context.Context, t task.Task, cause error) 
 	if err != nil || info.State != hibiken.TaskStateArchived {
 		return nil, false
 	}
-	// When the refusal came from WithUnique (ErrDuplicateTask rather than
-	// ErrTaskIDConflict), only delete the archived task if it actually owns
-	// the same (kind, payload) uniqueness key; otherwise a different live task
-	// holds the lock and deleting this archived task would destroy unrelated history.
+	// On a WithUnique refusal, delete the archived task only when it owns the
+	// same (kind, payload) uniqueness key: otherwise a live task holds the
+	// lock, and deleting would destroy unrelated history.
 	if errors.Is(cause, hibiken.ErrDuplicateTask) && !errors.Is(cause, hibiken.ErrTaskIDConflict) {
 		if info.Type != string(t.Kind()) || !bytes.Equal(info.Payload, t.Payload()) {
 			return nil, false
@@ -189,9 +178,8 @@ func (c *Client) reclaimArchived(ctx context.Context, t task.Task, cause error) 
 	return info, true
 }
 
-// Close closes the wrapped asynq client, including one passed to NewClient,
-// and the inspector of WithArchivedReplacement. It returns ErrNilClient when
-// there is no client.
+// Close closes the asynq client and the inspector of
+// WithArchivedReplacement. It returns ErrNilClient when there is no client.
 func (c *Client) Close() error {
 	if c.client == nil {
 		return ErrNilClient

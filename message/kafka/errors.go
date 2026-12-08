@@ -12,42 +12,38 @@ import (
 type Stage string
 
 const (
-	// StagePoll is a fetch error from a poll. See Poll errors in the package
-	// documentation for which ones stop Run.
+	// StagePoll is a fetch error from a poll. See "Poll errors".
 	StagePoll Stage = "poll"
 	// StageDecode is a failure to turn a record into a message.Message:
 	// missing kind, unresolvable payload, or a payload that does not
-	// unmarshal. It is a message-level failure.
+	// unmarshal.
 	StageDecode Stage = "decode"
 	// StageUnhandled is a decoded message whose Kind has no subscribed
-	// handler; Err matches message.ErrUnhandledKind. It is a message-level
-	// failure.
+	// handler; Err matches message.ErrUnhandledKind.
 	StageUnhandled Stage = "unhandled"
 	// StageHandle is an error returned by a message.Handler, or a handler
-	// panic recovered as a *PanicError. It is a message-level failure.
+	// panic recovered as a *PanicError.
 	StageHandle Stage = "handle"
-	// StageRecover is an error returned by the Recoverer for a record the
-	// FailurePolicy dropped; Err matches ErrRecoverFailed. The record stays
-	// uncommitted and the Recoverer is called again after a backoff.
+	// StageRecover is an error returned by the Recoverer; Err matches
+	// ErrRecoverFailed. See "Recoverer".
 	StageRecover Stage = "recover"
-	// StageCommit is a failure to commit the source offset.
+	// StageCommit is a failure to commit the source offset, or a
+	// ShareConsumer's failure to flush its acknowledgements, whose Error has
+	// no Record.
 	StageCommit Stage = "commit"
 )
 
 // Error describes one consumer failure for the policies, the Recoverer, and
-// the ErrorObserver. Record is the source record, nil for StagePoll; Message is
-// the decoded message, zero before decoding succeeds; Err is the cause.
+// the ErrorObserver; it does not implement error. Record is the source
+// record, nil for StagePoll; Message is the decoded message, zero before
+// decoding succeeds; Err is the cause.
 //
-// Attempt counts the failed attempts at this record, starting at 1: for the
-// Consumer, attempts since this process started handling the record at the
-// head of its partition (see Consumer failures in the package documentation);
-// for the ShareConsumer, the broker's delivery count.
-// Final reports that no further attempt follows: the policy chose to drop,
-// stop, or reject, or released the record on its last allowed delivery. The
-// policies see Final false, as they decide it.
-//
-// Error is a value passed to callbacks and does not implement the error
-// interface.
+// Attempt counts the failed attempts at this record, from 1: for the
+// Consumer, those in this process while the record heads its partition (see
+// "Consumer failures"); for the ShareConsumer, the broker's delivery count.
+// Final reports that no attempt follows: the policy chose to drop, stop, or
+// reject, or released the record on its last allowed delivery. The policies
+// see Final false, as they decide it.
 type Error struct {
 	Stage   Stage
 	Record  *kgo.Record
@@ -57,8 +53,7 @@ type Error struct {
 	Final   bool
 }
 
-// Errors returned by this package. Compare with errors.Is: they are often
-// wrapped with the underlying cause.
+// Errors of this package. See "Errors".
 var (
 	// ErrNilClient means a constructor received a nil client; Publish and Run
 	// return it.
@@ -71,7 +66,7 @@ var (
 	// ErrNoTopic means a topic resolver returned "".
 	ErrNoTopic = errors.New("kafka topic is empty")
 	// ErrNoKind means a consumed record has no message kind header, or the
-	// KindResolver returned "". The record fails at StageDecode.
+	// KindResolver returned "".
 	ErrNoKind = errors.New("message kind is empty")
 	// ErrNoPayloadResolver means NewConsumer or NewShareConsumer was called
 	// without WithPayloadResolver.
@@ -86,31 +81,25 @@ var (
 	// FailureActionStop. Run returns it.
 	ErrStopped = errors.New("consumer stopped by failure policy")
 	// ErrHandlerTimeout means a handler did not return within the
-	// WithHandlerTimeout duration. It is a StageHandle failure.
+	// WithHandlerTimeout duration, a StageHandle failure.
 	ErrHandlerTimeout = errors.New("message handler timed out")
-	// ErrNonRetryable matches an error wrapped with NonRetryable: a failure a
-	// retry cannot fix. The built-in policies do not retry it, nor an error
-	// matching the provider-neutral message.ErrPermanent, which NonRetryable
-	// errors also match.
+	// ErrNonRetryable matches an error wrapped with NonRetryable.
 	ErrNonRetryable = errors.New("non-retryable failure")
 	// ErrRecoverFailed wraps an error returned by the Recoverer.
 	ErrRecoverFailed = errors.New("recover failed")
 	// ErrUnreachable wraps the error of reaching the brokers before Run
-	// serves. Run returns it, so a lifecycle supervisor's Start fails; see
-	// Readiness in the package documentation.
+	// serves. Run returns it. See "Readiness".
 	ErrUnreachable = errors.New("kafka brokers unreachable")
 	// ErrCommitFailed wraps an offset commit failure. Run returns it.
 	ErrCommitFailed = errors.New("commit failed")
-	// ErrHandlerPanic matches a *PanicError: a handler panicked and the
-	// consumer recovered it as a StageHandle failure.
+	// ErrHandlerPanic matches a *PanicError, a recovered handler panic.
 	ErrHandlerPanic = errors.New("message handler panicked")
 )
 
-// PanicError is the Error.Err of a recovered handler panic.
-// Value is what the handler passed to panic and Stack the goroutine stack at
-// the panic; read them with errors.AsType, for example to log the stack in an
-// ErrorObserver. It matches ErrHandlerPanic and, when Value is an error, that
-// error too. Error omits the stack.
+// PanicError is the Error.Err of a recovered handler panic: Value is what
+// the handler passed to panic, and Stack the goroutine stack at the panic. It
+// matches ErrHandlerPanic and, when Value is an error, that error too. Error
+// omits the stack.
 type PanicError struct {
 	Value any
 	Stack []byte
@@ -129,13 +118,9 @@ func (e *PanicError) Unwrap() []error {
 	return []error{ErrHandlerPanic}
 }
 
-// NonRetryable marks err as a failure a retry cannot fix, such as invalid
-// input or a missing entity. The result matches ErrNonRetryable,
-// message.ErrPermanent, and err with errors.Is, so a custom Retryable or
-// policy need check only message.ErrPermanent. A handler returns it so that
-// RetryPolicy goes straight to its exhausted action and the ShareConsumer
-// rejects the record. A handler that should not import this package wraps
-// message.ErrPermanent instead. NonRetryable(nil) returns nil.
+// NonRetryable marks err as a failure a retry cannot fix. The result matches
+// ErrNonRetryable, message.ErrPermanent, and err; NonRetryable(nil) returns
+// nil. See "Handlers".
 func NonRetryable(err error) error {
 	if err == nil {
 		return nil

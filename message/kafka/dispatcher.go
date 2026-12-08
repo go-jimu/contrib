@@ -27,15 +27,15 @@ func newDispatcher(cfg config) dispatcher {
 	return dispatcher{cfg: cfg, router: message.NewRouter(), log: loggerOrDefault(cfg.logger)}
 }
 
-// Subscribe registers handler with a message.Router; see message.Router.Subscribe
-// for its errors. Subscribe every handler before Run starts: a record whose
-// Kind has no handler fails at StageUnhandled.
+// Subscribe registers handler with a message.Router, returning the errors of
+// message.Router.Subscribe. Subscribe every handler before Run starts: a
+// record whose Kind has no handler fails at StageUnhandled.
 func (d *dispatcher) Subscribe(handler message.Handler) error {
 	return d.router.Subscribe(handler)
 }
 
-// recordContext is the ctx of record's work (see WithPropagator and
-// WithRecordContext), derived from ctx, Run's force ctx.
+// recordContext derives the ctx of record's work from ctx, Run's force ctx.
+// See "Tracing and metrics".
 func (d *dispatcher) recordContext(ctx context.Context, record *kgo.Record) context.Context {
 	if d.cfg.propagator != nil && d.cfg.propagator != observe.NopPropagator() && record != nil && len(record.Headers) > 0 {
 		reserved := reservedHeaders(d.cfg)
@@ -56,9 +56,8 @@ func (d *dispatcher) recordContext(ctx context.Context, record *kgo.Record) cont
 	return ctx
 }
 
-// Actions of the operations this package observes, under
-// observe.ComponentMessage so that a tracer names their fields as the
-// message logs do. See WithObserver.
+// Actions of the operations this package observes. See "Tracing and
+// metrics".
 const (
 	actionPublish = "publish"
 	actionConsume = "consume"
@@ -67,7 +66,7 @@ const (
 
 // recordOperation describes the consume or recover operation of record.
 // Consuming continues the producer's trace across the broker, so it is
-// RoleConsumer; recovering a dropped record is internal work.
+// RoleConsumer; recovering is internal work.
 func (d *dispatcher) recordOperation(record *kgo.Record, action string, attempt int) observe.Operation {
 	op := observe.Operation{
 		Component: observe.ComponentMessage,
@@ -97,10 +96,9 @@ type pinger interface {
 	Ping(context.Context) error
 }
 
-// setUp reaches a broker on stop, Run's stop ctx, and then marks gate ready,
-// so a lifecycle supervisor's Start fails when no broker answers. It returns
-// false with a nil error when stop ended first: Run drains without having
-// served. See Readiness in the package documentation.
+// setUp reaches a broker on stop, Run's stop ctx, and then marks gate ready.
+// It returns false with a nil error when stop ended first: Run drains without
+// having served. See "Readiness".
 func (d *dispatcher) setUp(stop context.Context, client pinger, gate *lifecycle.Gate) (bool, error) {
 	if err := client.Ping(stop); err != nil {
 		if stop.Err() != nil {
@@ -131,9 +129,7 @@ func outcomeForRetryFailure(err error) observe.Outcome {
 }
 
 // dispatch decodes record and runs its handlers within timeout, on a ctx
-// derived from recordCtx; ctx, Run's force ctx, tells a forced stop apart. On
-// failure it returns the stage that failed: StageDecode, StageUnhandled, or
-// StageHandle.
+// derived from recordCtx; ctx, Run's force ctx, tells a forced stop apart.
 func (d *dispatcher) dispatch(ctx, recordCtx context.Context, record *kgo.Record, timeout time.Duration) (message.Message, Stage, error) {
 	msg, err := recordToMessage(record, d.cfg)
 	if err != nil {
@@ -205,8 +201,7 @@ func timeoutError(ctx, handlerCtx context.Context, timeout time.Duration, err er
 }
 
 // pollError observes the errors of a poll and returns the first one that
-// stops Run. The ended ctx of a shutdown is not a failure, and data loss and a
-// lost group session are informational: franz-go recovers from them.
+// stops Run. See "Poll errors" and "Shutdown".
 func (d *dispatcher) pollError(ctx context.Context, fetches kgo.Fetches) error {
 	var stop error
 	for _, fetchErr := range fetches.Errors() {
@@ -229,8 +224,6 @@ func (d *dispatcher) pollError(ctx context.Context, fetches kgo.Fetches) error {
 	return stop
 }
 
-// logStillRunning warns that a handler goroutine outlives the consumer's wait
-// for it.
 func (d *dispatcher) logStillRunning(ctx context.Context, msg string, record *kgo.Record, m message.Message, timeout time.Duration) {
 	attrs := append(recordAttrs(record),
 		slog.String(observe.AttrMessageKind, string(m.Kind())),

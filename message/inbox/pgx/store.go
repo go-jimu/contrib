@@ -24,8 +24,8 @@ const indexSuffix = "_processed_idx"
 // PostgreSQL's 63-byte identifier limit.
 var tableName = regexp.MustCompile(fmt.Sprintf(`^[a-z_][a-z0-9_]{0,%d}$`, 62-len(indexSuffix)))
 
-// Store is an inbox.Store in a PostgreSQL table of db; see the package
-// documentation. Its methods are safe for concurrent use.
+// Store is an inbox.Store in a PostgreSQL table of db. Its methods are safe
+// for concurrent use.
 type Store struct {
 	db    *jimupgx.DB
 	table string
@@ -82,11 +82,7 @@ func (s *Store) CreateTable(ctx context.Context) error {
 	return err
 }
 
-// Record implements inbox.Store: it writes through db.TxSession, so it returns
-// transaction.ErrNoTransaction outside a transaction and
-// transaction.ErrForeignTransaction in another DB's. On a duplicate key it
-// returns inbox.ErrDuplicate while leaving the transaction committable. See
-// "Deduplication".
+// Record implements inbox.Store in ctx's transaction. See "Deduplication".
 func (s *Store) Record(ctx context.Context, consumer, messageID string, processedAt time.Time) error {
 	session, err := s.db.TxSession(ctx)
 	if err != nil {

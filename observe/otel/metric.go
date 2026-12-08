@@ -13,12 +13,12 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 )
 
-// DefaultMetricPrefix is the default prefix for instruments created by
-// NewMetricObserver ("jimu.operation.total" and "jimu.operation.duration").
+// DefaultMetricPrefix is the default instrument name prefix of
+// NewMetricObserver. See "Metrics".
 const DefaultMetricPrefix = "jimu.operation"
 
-// defaultDurationBuckets provides second-scale histogram boundaries aligned
-// with OTel semantic conventions for duration metrics in seconds.
+// defaultDurationBuckets follows the OpenTelemetry semantic conventions for
+// durations in seconds.
 var defaultDurationBuckets = []float64{
 	0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
 }
@@ -42,7 +42,7 @@ func defaultMetricConfig() metricConfig {
 }
 
 // WithMeterName sets the instrumentation scope name passed to
-// MeterProvider.Meter. Empty values are ignored.
+// MeterProvider.Meter; an empty name is ignored.
 func WithMeterName(name string) MetricOption {
 	return func(c *metricConfig) {
 		if name != "" {
@@ -59,9 +59,8 @@ func WithMeterOptions(opts ...metric.MeterOption) MetricOption {
 	}
 }
 
-// WithMetricPrefix sets the metric name prefix (DefaultMetricPrefix by
-// default), producing "<prefix>.total" and "<prefix>.duration". Empty values
-// are ignored.
+// WithMetricPrefix sets the instrument name prefix; an empty prefix is
+// ignored. See "Metrics".
 func WithMetricPrefix(prefix string) MetricOption {
 	return func(c *metricConfig) {
 		if prefix != "" {
@@ -70,8 +69,8 @@ func WithMetricPrefix(prefix string) MetricOption {
 	}
 }
 
-// WithDurationBuckets overrides the advisory explicit bucket boundaries (in
-// seconds) for "<prefix>.duration". Empty slices are ignored.
+// WithDurationBuckets sets the advisory bucket boundaries, in seconds, of
+// <prefix>.duration; an empty list is ignored.
 func WithDurationBuckets(bounds ...float64) MetricOption {
 	return func(c *metricConfig) {
 		if len(bounds) > 0 {
@@ -80,12 +79,9 @@ func WithDurationBuckets(bounds ...float64) MetricOption {
 	}
 }
 
-// NewMetricObserver returns an observe.Observer that records operation counts
-// and durations through an OpenTelemetry MeterProvider. When mp is nil,
-// otel.GetMeterProvider() is used.
-//
-// Only bounded-cardinality operation dimensions are attached as metric
-// attributes; Operation.ID, Operation.Key, and Operation.Attempt are omitted.
+// NewMetricObserver returns an observe.Observer that counts and times each
+// Operation on mp, or on otel.GetMeterProvider() when mp is nil. See
+// "Metrics".
 func NewMetricObserver(mp metric.MeterProvider, opts ...MetricOption) (observe.Observer, error) {
 	cfg := defaultMetricConfig()
 	for _, opt := range opts {

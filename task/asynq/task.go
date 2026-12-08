@@ -8,9 +8,8 @@ import (
 	hibiken "github.com/hibiken/asynq"
 )
 
-// PayloadCodecHeader is the asynq task header that carries
-// task.Task.PayloadCodec. It is reserved: the adapter sets it on enqueue and
-// removes it from the headers handlers see.
+// PayloadCodecHeader is the reserved asynq task header that carries
+// Task.PayloadCodec. See "Mapping".
 const PayloadCodecHeader = "jimu-payload-codec"
 
 func taskToAsynq(t task.Task, opts ...task.EnqueueOption) (*hibiken.Task, []hibiken.Option, error) {
@@ -40,9 +39,8 @@ func taskFromAsynq(ctx context.Context, at *hibiken.Task) (task.Task, error) {
 		return task.Task{}, ErrNilTask
 	}
 
-	// The task ID asynq reports is provider-assigned unless the producer set
-	// one, so it reaches handlers through task.ExecutionInfo instead of
-	// Task.ID, which is reserved for caller-assigned identities.
+	// Task.ID stays empty: asynq may report an ID it generated, and Task.ID
+	// holds caller-assigned identities only.
 	headers := maps.Clone(at.Headers())
 	codec := headers[PayloadCodecHeader]
 	delete(headers, PayloadCodecHeader)

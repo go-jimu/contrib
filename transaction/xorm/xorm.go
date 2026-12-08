@@ -10,9 +10,9 @@ import (
 	xormio "xorm.io/xorm"
 )
 
-// DB is one database for go-jimu: the xorm engine and the
-// transaction.Manager that runs transactions on it. See "Runtime
-// composition". Its methods are safe for concurrent use.
+// DB is one database: its xorm engine and the transaction.Manager that runs
+// transactions on it. See "Runtime composition". Its methods are safe for
+// concurrent use.
 type DB struct {
 	engine  *xormio.Engine
 	manager *transaction.Manager
@@ -30,21 +30,16 @@ func New(engine *xormio.Engine) (*DB, error) {
 	return &DB{engine: engine, manager: manager}, nil
 }
 
-// Manager returns the transaction.Manager of this database. See "Runtime
-// composition".
+// Manager returns the transaction.Manager of this database.
 func (db *DB) Manager() *transaction.Manager {
 	return db.manager
 }
 
-// Session returns the session for one repository statement. See
-// "Repositories". It returns:
-//   - the transaction's session when ctx is in this database's transaction;
-//   - a pool session when ctx is in no transaction;
-//   - transaction.ErrForeignTransaction or transaction.ErrTransactionDone,
-//     unwrapped, for a ctx in another database's transaction or in an ended
-//     one;
-//   - an error matching transaction.ErrTransactionDone and ErrSessionEnded
-//     when a repository has ended the transaction's session itself.
+// Session returns the session for one repository statement: the
+// transaction's when ctx is in this database's transaction, a pool session
+// when ctx is in none. It returns transaction.ErrForeignTransaction and
+// transaction.ErrTransactionDone unwrapped, the latter joined with
+// ErrSessionEnded after a repository ended the session. See "Repositories".
 func (db *DB) Session(ctx context.Context) (*xormio.Session, error) {
 	session, err := db.TxSession(ctx)
 	if errors.Is(err, transaction.ErrNoTransaction) {
@@ -53,10 +48,9 @@ func (db *DB) Session(ctx context.Context) (*xormio.Session, error) {
 	return session, err
 }
 
-// TxSession returns the transaction's session, for a statement that must run
-// inside a transaction, such as an outbox Store's insert. See "Repositories".
-// It returns the errors of Session, and transaction.ErrNoTransaction,
-// unwrapped, when ctx is in no transaction.
+// TxSession is Session for a statement that must run in a transaction: it
+// returns transaction.ErrNoTransaction, unwrapped, where Session would return
+// a pool session.
 func (db *DB) TxSession(ctx context.Context) (*xormio.Session, error) {
 	current, err := db.manager.Current(ctx)
 	if err != nil {
@@ -110,16 +104,11 @@ func (*driver) RolledBack(commitErr error) bool {
 	return mysqlErr.Number == mysqlDeadlock || mysqlErr.Number == mysqlRollbackDuringCommit
 }
 
-// MySQL error numbers whose answer to COMMIT means the server rolled the
-// whole transaction back.
+// MySQL errors answering COMMIT that mean the server rolled the whole
+// transaction back. See "Commit errors".
 const (
-	// mysqlDeadlock is ER_LOCK_DEADLOCK, which Galera clusters also return
-	// for a transaction that loses certification at COMMIT.
-	mysqlDeadlock = 1213
-	// mysqlRollbackDuringCommit is ER_TRANSACTION_ROLLBACK_DURING_COMMIT,
-	// which Group Replication returns for a transaction that loses
-	// certification at COMMIT.
-	mysqlRollbackDuringCommit = 3101
+	mysqlDeadlock             = 1213 // ER_LOCK_DEADLOCK
+	mysqlRollbackDuringCommit = 3101 // ER_TRANSACTION_ROLLBACK_DURING_COMMIT
 )
 
 // tx is one xorm transaction, bound to the ctx it began with. Commit and
@@ -131,8 +120,8 @@ type tx struct {
 }
 
 // Commit sends COMMIT only while the ctx is live: once it has ended,
-// database/sql rolls the transaction back on its own, and its Commit reports
-// that as an error that cannot tell the rollback from other failures.
+// database/sql rolls back on its own and reports that as a ctx error or
+// sql.ErrTxDone, which cannot tell the rollback from other failures.
 func (t *tx) Commit() error {
 	defer func() { _ = t.session.Close() }()
 	if !t.session.IsInTx() {

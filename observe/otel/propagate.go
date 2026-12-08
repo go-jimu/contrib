@@ -8,12 +8,11 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 )
 
-// Compile-time check: observe.Carrier satisfies OTel's TextMapCarrier directly.
 var _ propagation.TextMapCarrier = observe.Carrier(nil)
 
-// NewPropagator bridges an OpenTelemetry propagation.TextMapPropagator to
-// observe.Propagator. When p is nil, each Inject and Extract delegates to
-// otel.GetTextMapPropagator().
+// NewPropagator returns an observe.Propagator that hands the observe.Carrier,
+// uncopied, to p, or to otel.GetTextMapPropagator() at each call when p is
+// nil.
 func NewPropagator(p propagation.TextMapPropagator) observe.Propagator {
 	return &textMapPropagator{propagator: p}
 }

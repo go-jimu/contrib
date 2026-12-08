@@ -12,7 +12,7 @@ var (
 	ErrNilTask = errors.New("asynq task is nil")
 	// ErrNilScheduler means the Scheduler wraps a nil *asynq.Scheduler.
 	ErrNilScheduler = errors.New("asynq scheduler is nil")
-	// ErrUnreachable wraps the error of reaching Redis in Worker.Start or
-	// Scheduler.Start, so a lifecycle supervisor's Start fails.
+	// ErrUnreachable wraps the Redis error of a failed Worker.Start or
+	// Scheduler.Start. See "Lifecycle".
 	ErrUnreachable = errors.New("asynq redis unreachable")
 )

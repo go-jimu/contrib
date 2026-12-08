@@ -22,14 +22,13 @@
 // fits PostgreSQL's 63-byte limit. The name is unqualified: the connection's
 // search_path picks the schema.
 //
-// Times are TIMESTAMPTZ at microsecond precision. The zero time.Time, which
-// means unset, is stored as 0001-01-01 00:00:00 UTC and read back as the zero
-// time.Time. Identifiers are TEXT in the "C" collation: byte order,
-// case-sensitive, and immune to operating system collation changes; CHECK
-// constraints bound their length (64 characters for id, 191 for handler and
-// lease_owner) without cutting a value whose excess is spaces, as VARCHAR
-// would. Create the table from one caller, such as a migration: concurrent
-// CREATE TABLE IF NOT EXISTS statements can fail in PostgreSQL.
+// Times are TIMESTAMPTZ at microsecond precision; the zero time.Time, unset,
+// is stored as 0001-01-01 00:00:00 UTC. Identifiers are TEXT COLLATE "C",
+// compared byte for byte. CHECK constraints bound them to 64 characters (id)
+// and 191 (handler, lease_owner) and reject a longer value, which VARCHAR
+// would cut when the excess is spaces. Create the table from one caller,
+// such as a migration: concurrent CREATE TABLE IF NOT EXISTS statements can
+// fail in PostgreSQL.
 //
 // Events are stored as a JSON array of kind and payload, readable when an
 // operator inspects a failed record:
@@ -39,17 +38,14 @@
 //
 // Status values are those of outbox.Status: 1 pending, 2 done, 3 failed.
 // Each status has a partial index, so done records waiting for Purge cost the
-// relay nothing.
-//
-// Retry and Fail store the cause as valid UTF-8 without NUL bytes, at most
-// 65535 bytes: PostgreSQL rejects invalid text, and a cause it refused would
-// fail the record's every attempt.
+// relay nothing. Retry and Fail store the cause as valid UTF-8 without NUL
+// bytes, at most 65535 bytes: PostgreSQL rejects other text, and a refused
+// cause would fail the record's every attempt.
 //
 // # Transactions
 //
-// Insert writes in ctx's transaction through db.TxSession. Advance joins
-// ctx's transaction when there is one, as outbox.MarkDone needs; Complete,
-// Retry, Fail, RetryFailed, Skip, Purge, Counts, and Failed do too, and
-// otherwise autocommit. Claim leases in one statement, which commits on its
-// own when ctx is in no transaction.
+// Insert writes in ctx's transaction and returns
+// transaction.ErrNoTransaction outside one. Claim leases in one statement.
+// Every other method joins ctx's transaction when there is one, as
+// outbox.MarkDone needs of Advance, and otherwise autocommits, as Claim does.
 package pgx

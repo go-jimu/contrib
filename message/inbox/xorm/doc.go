@@ -1,7 +1,7 @@
 // Package xorm is the MySQL inbox.Store of go-jimu, on a transaction/xorm DB:
 // processed (consumer, message_id) keys live in a table of the business
-// database, and Record writes in the consumer's local transaction so
-// deduplication and business writes commit or roll back together.
+// database, and Record writes in the consumer's transaction, so
+// deduplication and business writes commit together.
 //
 // # Runtime composition
 //
@@ -20,13 +20,15 @@
 // BIGINT Unix microseconds, so the DSN's parseTime and loc settings do not
 // affect them, and 0 means unset.
 //
-// Record inserts on the primary key (consumer, message_id) and maps MySQL
-// duplicate-key error 1062 to inbox.ErrDuplicate while preserving strict-mode
-// errors (such as data too long) and leaving the active InnoDB transaction
-// committable. Concurrent transactions serialize on InnoDB's primary key
-// record lock. The table uses utf8mb4_0900_bin collation so case- and
-// accent-differing keys never collide. Consumers and message IDs hold 191
-// characters: a longer one fails with ErrTooLong before it reaches MySQL,
-// which would cut excess trailing spaces even in strict mode and report a
-// different message as a duplicate.
+// Keys compare byte for byte, in the utf8mb4_0900_bin collation. Consumers
+// and message IDs hold 191 characters: a longer one fails with ErrTooLong
+// before it reaches MySQL, which would cut excess trailing spaces even in
+// strict mode and report another message as a duplicate.
+//
+// # Deduplication
+//
+// Record inserts on the primary key (consumer, message_id) and returns MySQL
+// error 1062 as inbox.ErrDuplicate; InnoDB leaves the transaction committable.
+// Any other error comes back as is. Concurrent transactions recording the
+// same key serialize on its record lock.
 package xorm

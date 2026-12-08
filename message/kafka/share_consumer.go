@@ -23,23 +23,18 @@ type ShareAction int
 
 const (
 	// ShareActionRelease hands the record back for the broker to deliver
-	// again, possibly to another member, up to the group's delivery limit.
+	// again, possibly to another member. See "Share groups".
 	ShareActionRelease ShareAction = iota
-	// ShareActionReject marks the record unprocessable: the broker archives
-	// it or writes it to the group's dead-letter topic.
+	// ShareActionReject marks the record unprocessable. See "Share groups".
 	ShareActionReject
 	// ShareActionAccept acknowledges the record as if it was handled: the
 	// failure is dropped and the message is lost.
 	ShareActionAccept
 )
 
-// ShareFailurePolicy decides how each message-level ShareConsumer failure
-// (StageDecode, StageUnhandled, or StageHandle) is acknowledged, unless the
-// stop is forced. Error.Attempt is the record's delivery count. An unknown
-// ShareAction counts as ShareActionRelease. A custom policy should reject an
-// error matching message.ErrPermanent, as handlers rely on; calling
-// DefaultRetryable keeps that. See Share groups, Shutdown, and the
-// concurrency contract in Handlers, in the package documentation.
+// ShareFailurePolicy decides how each message-level ShareConsumer failure is
+// acknowledged. An unknown ShareAction counts as ShareActionRelease. See
+// "Share groups", "Handlers", and "Shutdown".
 type ShareFailurePolicy interface {
 	Decide(context.Context, Error) ShareAction
 }
@@ -70,10 +65,10 @@ type shareClient interface {
 	Close()
 }
 
-// ShareConsumer consumes a share group (KIP-932, Kafka 4.2+) in no particular
-// order and acknowledges each record to the broker, which owns retries and
-// dead letters. It implements message.Subscriber, lifecycle.Runner, and
-// lifecycle.Readier. See Share groups in the package documentation.
+// ShareConsumer consumes a share group (KIP-932) in no particular order and
+// acknowledges each record to the broker. It implements message.Subscriber,
+// lifecycle.Runner, and lifecycle.Readier. See "Choosing a consumer" and
+// "Share groups".
 type ShareConsumer struct {
 	dispatcher
 
@@ -99,20 +94,12 @@ var (
 // is sent, and the ack still has to travel back.
 const shareLockMargin = 2 * time.Second
 
-// NewShareConsumer returns a ShareConsumer for client, which needs
-// kgo.ShareGroup and kgo.ConsumeTopics. policy decides message-level
-// failures, and WithPayloadResolver is required.
-//
-// It honors WithCodec, WithKindResolver, WithPayloadResolver, WithHeaderNames,
-// WithErrorObserver, WithObserver, WithPropagator, WithRecordContext,
-// WithHandlerTimeout, WithMaxPollRecords, WithConcurrency, WithDeliveryLimit,
-// WithLogger, and WithCloseClient; the Consumer's retry and recovery options
-// do not apply.
-//
-// It returns ErrNilFailurePolicy for a nil policy, ErrNoPayloadResolver
-// without WithPayloadResolver, and an error matching ErrInvalidClient for a
-// client without kgo.ShareGroup or kgo.ConsumeTopics. Run reports a nil
-// client as ErrNilClient.
+// NewShareConsumer returns a ShareConsumer for client, configured as "Runtime
+// composition" says; policy decides message-level failures. It returns
+// ErrNilFailurePolicy for a nil policy, ErrNoPayloadResolver without
+// WithPayloadResolver, and an error matching ErrInvalidClient naming each
+// missing client option. Run reports a nil client as ErrNilClient.
+// NewShareConsumer starts nothing.
 func NewShareConsumer(client *kgo.Client, policy ShareFailurePolicy, opts ...Option) (*ShareConsumer, error) {
 	cfg := defaultConfig()
 	for _, opt := range opts {
@@ -170,8 +157,7 @@ func (c *ShareConsumer) Close() {
 // cannot continue: ErrNilClient, lifecycle.ErrAlreadyRunning, an error
 // matching ErrUnreachable when no broker answers before it serves, or a poll
 // error that stops it. Call Run from one goroutine only, and once per
-// client. See Readiness, Share groups, Poll errors, and Shutdown in the
-// package documentation.
+// client. See "Readiness", "Poll errors", and "Shutdown".
 func (c *ShareConsumer) Run(ctx context.Context) error {
 	if c.client == nil {
 		return ErrNilClient
@@ -201,19 +187,13 @@ func (c *ShareConsumer) Run(ctx context.Context) error {
 	return nil
 }
 
-// Shutdown stops Run gracefully: Run polls no more, releases the records it
-// has not started, and lets the running handlers finish on a ctx that
-// Shutdown does not cancel. It returns nil once Run has returned. When ctx
-// ends first, it cancels the handlers' ctx and returns ctx.Err() without
-// waiting. Shutdown before Run makes Run return nil at once. See Shutdown in
-// the package documentation.
+// Shutdown stops Run, gracefully until ctx ends. See "Shutdown".
 func (c *ShareConsumer) Shutdown(ctx context.Context) error {
 	return c.gate.Shutdown(ctx)
 }
 
-// Ready implements lifecycle.Readier: it returns a channel closed once Run
-// has reached a broker and starts polling. See Readiness in the package
-// documentation.
+// Ready implements lifecycle.Readier: its channel closes once Run has
+// reached a broker. See "Readiness".
 func (c *ShareConsumer) Ready() <-chan struct{} {
 	return c.gate.Ready()
 }
@@ -223,8 +203,6 @@ func (c *ShareConsumer) run(stop, ctx context.Context) error {
 	for {
 		fetches := c.client.PollRecords(stop, c.batchSize())
 		pollErr := c.pollError(stop, fetches)
-		// processBatch acknowledges every record, releasing them when stop
-		// has ended, so the next poll auto-accepts nothing.
 		if records := fetches.Records(); len(records) > 0 {
 			c.processBatch(stop, ctx, records)
 		} else if pollErr != nil && stop.Err() == nil {
@@ -298,8 +276,7 @@ func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) k
 		return kgo.AckAccept
 	}
 	if ctx.Err() != nil {
-		// A forced stop, not a failure of the record: deliver it again. A
-		// failure during a graceful Shutdown is decided as usual.
+		// A forced stop, not a failure of the record: deliver it again.
 		finish(observe.Result{Outcome: observe.OutcomeDropped, Err: ctx.Err()})
 		return kgo.AckRelease
 	}
