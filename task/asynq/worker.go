@@ -77,11 +77,11 @@ func (l *runtimeLifecycle) shutdown(ctx context.Context, stopFn func(), shutdown
 		l.mu.Unlock()
 
 		_ = l.gate.Shutdown(context.Background())
-		if stopFn != nil {
-			stopFn()
-		}
 		go func() {
 			defer close(ch)
+			if stopFn != nil {
+				stopFn()
+			}
 			shutdownFn()
 		}()
 	} else {
@@ -105,22 +105,27 @@ func (l *runtimeLifecycle) run(ctx context.Context, startFn func() error, stopFn
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if ctx.Err() != nil {
-		return nil
-	}
 
 	l.mu.Lock()
-	if l.stopped {
-		l.mu.Unlock()
-		return nil
-	}
 	if l.started || l.viaRun {
 		l.mu.Unlock()
 		return lifecycle.ErrAlreadyRunning
 	}
+	if l.stopped || l.gate.Stopped() || ctx.Err() != nil {
+		l.mu.Unlock()
+		return nil
+	}
+	if err := startFn(); err != nil {
+		l.mu.Unlock()
+		return err
+	}
 	stopCtx, _, done, err := l.gate.Begin(ctx)
 	if err != nil {
 		l.mu.Unlock()
+		if stopFn != nil {
+			stopFn()
+		}
+		shutdownFn()
 		if errors.Is(err, lifecycle.ErrStopped) {
 			return nil
 		}
@@ -137,9 +142,6 @@ func (l *runtimeLifecycle) run(ctx context.Context, startFn func() error, stopFn
 		done()
 	}()
 
-	if err := startFn(); err != nil {
-		return err
-	}
 	<-stopCtx.Done()
 	if stopFn != nil {
 		stopFn()

@@ -28,6 +28,8 @@ func taskToAsynqWithPolicy(t task.Task, policy task.EnqueueOptions) (*hibiken.Ta
 			headers = make(map[string]string, 1)
 		}
 		headers[PayloadCodecHeader] = codec
+	} else {
+		delete(headers, PayloadCodecHeader)
 	}
 	asynqTask := hibiken.NewTaskWithHeaders(string(t.Kind()), t.Payload(), headers)
 	return asynqTask, enqueueOptions(t, policy), nil
@@ -50,7 +52,9 @@ func taskFromAsynq(ctx context.Context, at *hibiken.Task) (task.Task, error) {
 	}
 
 	queue := ""
-	if name, ok := hibiken.GetQueueName(ctx); ok {
+	if info, ok := task.ExecutionInfoFromContext(ctx); ok && info.Queue() != "" {
+		queue = info.Queue()
+	} else if name, ok := hibiken.GetQueueName(ctx); ok {
 		queue = name
 	}
 

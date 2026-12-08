@@ -168,3 +168,55 @@ func (f *fakeWorkerRuntime) Stop() {
 func (f *fakeWorkerRuntime) Shutdown() {
 	f.shutdownCalls.Add(1)
 }
+
+type blockingStopRuntime struct {
+	fakeWorkerRuntime
+	stopRelease chan struct{}
+}
+
+func (b *blockingStopRuntime) Stop() {
+	b.stopped.Store(true)
+	<-b.stopRelease
+}
+
+func TestWorkerShutdownHonorsCtxWhenStopBlocks(t *testing.T) {
+	rt := &blockingStopRuntime{stopRelease: make(chan struct{})}
+	w := newWorker(rt, NewHandlerRouter())
+	if err := w.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := w.Shutdown(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Shutdown(canceled) = %v, want context.Canceled", err)
+	}
+	close(rt.stopRelease)
+	if err := w.Shutdown(t.Context()); err != nil {
+		t.Fatalf("second Shutdown = %v, want nil", err)
+	}
+}
+
+func TestWorkerRunFailureDoesNotMarkStoppedAndCanceledRunChecksAlreadyRunning(t *testing.T) {
+	rt := &fakeWorkerRuntime{err: errors.New("redis down")}
+	w := newWorker(rt, NewHandlerRouter())
+	if err := w.Run(t.Context()); err == nil {
+		t.Fatal("Run with failing runtime succeeded, want error")
+	}
+
+	// After a failed Run, Start should still be allowed (not ErrStopped).
+	rt.err = nil
+	if err := w.Start(t.Context()); err != nil {
+		t.Fatalf("Start after failed Run = %v, want nil", err)
+	}
+
+	// Calling Run with an already-canceled ctx while active must report ErrAlreadyRunning.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := w.Run(canceled); !errors.Is(err, lifecycle.ErrAlreadyRunning) {
+		t.Fatalf("Run(canceled) while started = %v, want ErrAlreadyRunning", err)
+	}
+	if err := w.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+}

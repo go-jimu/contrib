@@ -1,6 +1,7 @@
 package asynq
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -51,6 +52,12 @@ type ClientOption func(*Client)
 // task.ErrDuplicate until an operator deletes it; see "Task ID and
 // duplicates". inspector reads the queues the Client enqueues into, and
 // Client.Close closes it. A nil logger means slog.Default().
+//
+// Caveats from asynq's Redis implementation: avoid combining this option with
+// task.WithUnique when changing the payload under the same ID (asynq records
+// the new uniqueness lock before checking ID conflict), and avoid concurrent
+// replacements of the same ID (Inspector.DeleteTask is not conditional on
+// archived state).
 func WithArchivedReplacement(inspector *hibiken.Inspector, logger *slog.Logger) ClientOption {
 	return func(c *Client) {
 		if inspector != nil {
@@ -117,8 +124,22 @@ func (c *Client) EnqueueInfo(ctx context.Context, t task.Task, opts ...task.Enqu
 	info, err := c.client.EnqueueContext(ctx, asynqTask, asynqOpts...)
 	// A task with an ID holds both the ID and, with WithUnique, its
 	// uniqueness lock, so either refusal may come from an archived holder.
-	if isDuplicate(err) && c.reclaimArchived(ctx, t) {
-		info, err = c.client.EnqueueContext(ctx, asynqTask, asynqOpts...)
+	if isDuplicate(err) {
+		if archivedInfo, ok := c.reclaimArchived(ctx, t, err); ok {
+			info, err = c.client.EnqueueContext(ctx, asynqTask, asynqOpts...)
+			if err == nil {
+				queue := t.Queue()
+				if queue == "" {
+					queue = defaultQueue
+				}
+				c.logger.LogAttrs(ctx, slog.LevelWarn, "archived task replaced by a new enqueue of its ID",
+					slog.String(observe.AttrTaskKind, string(t.Kind())),
+					slog.String(observe.AttrQueue, queue),
+					slog.String(observe.AttrTaskID, t.ID()),
+					slog.String("last_error", archivedInfo.LastErr),
+				)
+			}
+		}
 	}
 	// An ID conflict and a WithUnique duplicate both mean the work is already
 	// queued; the asynq error stays in the chain for callers that check it.
@@ -132,12 +153,12 @@ func isDuplicate(err error) bool {
 	return errors.Is(err, hibiken.ErrTaskIDConflict) || errors.Is(err, hibiken.ErrDuplicateTask)
 }
 
-// reclaimArchived deletes the archived task holding t's ID, and reports
-// whether the ID is free to enqueue again. An archived task never runs
-// again, so it cannot stand for the new enqueue.
-func (c *Client) reclaimArchived(ctx context.Context, t task.Task) bool {
+// reclaimArchived deletes the archived task holding t's ID (or matching t's
+// uniqueness key when cause is ErrDuplicateTask), and reports whether the ID
+// was freed to retry the enqueue.
+func (c *Client) reclaimArchived(ctx context.Context, t task.Task, cause error) (*hibiken.TaskInfo, bool) {
 	if c.archived == nil || t.ID() == "" {
-		return false
+		return nil, false
 	}
 	queue := t.Queue()
 	if queue == "" {
@@ -145,7 +166,16 @@ func (c *Client) reclaimArchived(ctx context.Context, t task.Task) bool {
 	}
 	info, err := c.archived.GetTaskInfo(queue, t.ID())
 	if err != nil || info.State != hibiken.TaskStateArchived {
-		return false
+		return nil, false
+	}
+	// When the refusal came from WithUnique (ErrDuplicateTask rather than
+	// ErrTaskIDConflict), only delete the archived task if it actually owns
+	// the same (kind, payload) uniqueness key; otherwise a different live task
+	// holds the lock and deleting this archived task would destroy unrelated history.
+	if errors.Is(cause, hibiken.ErrDuplicateTask) && !errors.Is(cause, hibiken.ErrTaskIDConflict) {
+		if info.Type != string(t.Kind()) || !bytes.Equal(info.Payload, t.Payload()) {
+			return nil, false
+		}
 	}
 	attrs := []slog.Attr{
 		slog.String(observe.AttrTaskKind, string(t.Kind())),
@@ -154,10 +184,9 @@ func (c *Client) reclaimArchived(ctx context.Context, t task.Task) bool {
 	}
 	if err := c.archived.DeleteTask(queue, t.ID()); err != nil && !errors.Is(err, hibiken.ErrTaskNotFound) {
 		c.logger.LogAttrs(ctx, slog.LevelError, "archived task holding the ID could not be deleted", append(attrs, logging.Error(err))...)
-		return false
+		return nil, false
 	}
-	c.logger.LogAttrs(ctx, slog.LevelWarn, "archived task replaced by a new enqueue of its ID", append(attrs, slog.String("last_error", info.LastErr))...)
-	return true
+	return info, true
 }
 
 // Close closes the wrapped asynq client, including one passed to NewClient,

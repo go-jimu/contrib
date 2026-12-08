@@ -24,15 +24,16 @@ func Test_onChange(t *testing.T) {
 	val, _ := codec.Marshal(s)
 	cache := (&memory.DefaultCacheFactory{}).Create()
 	_ = cache.Set("name", "new", 0)
-	c := customChangeListener{cacheOf: func(string) agcache.CacheInterface { return cache }}
 	tests := []struct {
-		name      string
-		namespace string
-		changes   map[string]*storage.ConfigChange
-		kvs       []*config.KeyValue
+		name         string
+		originConfig bool
+		namespace    string
+		changes      map[string]*storage.ConfigChange
+		kvs          []*config.KeyValue
 	}{
 		{
 			"test yaml onChange",
+			false,
 			"app.yaml",
 			map[string]*storage.ConfigChange{
 				"name": {
@@ -51,6 +52,7 @@ func Test_onChange(t *testing.T) {
 		},
 		{
 			"test json onChange",
+			true,
 			"app.json",
 			map[string]*storage.ConfigChange{
 				"content": {
@@ -67,9 +69,44 @@ func Test_onChange(t *testing.T) {
 				},
 			},
 		},
+		{
+			"test origin deleted content does not panic",
+			true,
+			"app.json",
+			map[string]*storage.ConfigChange{
+				"content": {
+					OldValue:   `{"name":"old"}`,
+					NewValue:   nil,
+					ChangeType: storage.DELETED,
+				},
+			},
+			[]*config.KeyValue{
+				{
+					Key:    "app.json",
+					Value:  nil,
+					Format: json,
+				},
+			},
+		},
+		{
+			"test origin non-string content does not panic",
+			true,
+			"app.json",
+			map[string]*storage.ConfigChange{
+				"content": {
+					NewValue:   123,
+					ChangeType: storage.MODIFIED,
+				},
+			},
+			nil,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			c := customChangeListener{
+				originConfig: tt.originConfig,
+				cacheOf:      func(string) agcache.CacheInterface { return cache },
+			}
 			kvs := c.onChange(tt.namespace, tt.changes)
 			if len(kvs) != len(tt.kvs) {
 				t.Errorf("len(kvs) = %v, want %v", len(kvs), len(tt.kvs))
@@ -159,4 +196,33 @@ func (w *changeWatcher) Next() ([]*config.KeyValue, error) {
 func (w *changeWatcher) Stop() error {
 	close(w.done)
 	return nil
+}
+
+func TestOnChangeDoesNotLeakAfterContextCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	ch := make(chan []*config.KeyValue) // unbuffered, no reader
+	cache := (&memory.DefaultCacheFactory{}).Create()
+	_ = cache.Set("a", "1", 0)
+	listener := &customChangeListener{
+		ctx:     ctx,
+		in:      ch,
+		cacheOf: func(string) agcache.CacheInterface { return cache },
+	}
+	done := make(chan struct{})
+	ev := &storage.ChangeEvent{
+		Changes: map[string]*storage.ConfigChange{
+			"a": {NewValue: "1", ChangeType: storage.MODIFIED},
+		},
+	}
+	ev.Namespace = "application"
+	go func() {
+		defer close(done)
+		listener.OnChange(ev)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("OnChange goroutine leaked after watcher context canceled")
+	}
 }

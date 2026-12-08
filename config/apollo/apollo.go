@@ -199,8 +199,12 @@ func namespaceKeyValue(ns string, cache agcache.CacheInterface) (*config.KeyValu
 	next := map[string]interface{}{}
 	if cache != nil {
 		cache.Range(func(key, value interface{}) bool {
+			k, ok := key.(string)
+			if !ok {
+				return true
+			}
 			// all values are out properties format
-			resolve(genKey(ns, key.(string)), value, next)
+			resolve(genKey(ns, k), value, next)
 			return true
 		})
 	}
@@ -217,14 +221,22 @@ func namespaceKeyValue(ns string, cache agcache.CacheInterface) (*config.KeyValu
 }
 
 func (e apollo) getOriginConfig(ns string) (*config.KeyValue, error) {
-	value, err := e.client.GetConfigCache(ns).Get("content")
+	cache := e.client.GetConfigCache(ns)
+	if cache == nil {
+		return nil, fmt.Errorf("apollo: nil config cache for namespace %q", ns)
+	}
+	value, err := cache.Get("content")
 	if err != nil {
 		return nil, err
+	}
+	str, ok := value.(string)
+	if !ok {
+		return nil, fmt.Errorf("apollo: unexpected content type %T for namespace %q", value, ns)
 	}
 	// serialize the namespace content KeyValue into bytes.
 	return &config.KeyValue{
 		Key:    ns,
-		Value:  []byte(value.(string)),
+		Value:  []byte(str),
 		Format: format(ns),
 	}, nil
 }

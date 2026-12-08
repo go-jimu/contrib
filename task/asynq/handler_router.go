@@ -46,6 +46,9 @@ func (r *HandlerRouter) Register(handler task.Handler) error {
 // archives the task without retrying. A kind with no handler returns
 // task.ErrUnhandledKind, and a nil task ErrNilTask.
 func (r *HandlerRouter) ProcessTask(ctx context.Context, at *hibiken.Task) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ctx = contextWithExecutionInfo(ctx, r.metadata)
 	componentTask, err := taskFromAsynq(ctx, at)
 	if err != nil {

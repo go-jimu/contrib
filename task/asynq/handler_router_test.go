@@ -59,9 +59,11 @@ func TestHandlerRouterProcessTaskAddsExecutionInfo(t *testing.T) {
 		},
 	})
 	var seen task.ExecutionInfo
+	var seenTask task.Task
 	var found bool
-	if err := router.Register(task.NewRawHandler("document.review.v1", func(ctx context.Context, _ task.Task) error {
+	if err := router.Register(task.NewRawHandler("document.review.v1", func(ctx context.Context, tk task.Task) error {
 		seen, found = task.ExecutionInfoFromContext(ctx)
+		seenTask = tk
 		return nil
 	})); err != nil {
 		t.Fatalf("Register: %v", err)
@@ -78,8 +80,8 @@ func TestHandlerRouterProcessTaskAddsExecutionInfo(t *testing.T) {
 	if seen.TaskID() != "provider-task-1" {
 		t.Fatalf("task id = %q", seen.TaskID())
 	}
-	if seen.Queue() != "reconcile" {
-		t.Fatalf("queue = %q", seen.Queue())
+	if seen.Queue() != "reconcile" || seenTask.Queue() != "reconcile" {
+		t.Fatalf("queue = (%q, %q), want reconcile", seen.Queue(), seenTask.Queue())
 	}
 	retryCount, ok := seen.RetryCount()
 	if !ok || retryCount != 2 {
@@ -138,5 +140,37 @@ func TestHandlerRouterProcessTaskRejectsUnhandledKind(t *testing.T) {
 
 	if !errors.Is(err, task.ErrUnhandledKind) {
 		t.Fatalf("error = %v, want ErrUnhandledKind", err)
+	}
+}
+
+func TestHandlerRouterNilContextAndReservedCodecHeader(t *testing.T) {
+	router := NewHandlerRouter()
+	var seenCodec string
+	if err := router.Register(task.NewRawHandler("document.review.v1", func(_ context.Context, tk task.Task) error {
+		seenCodec = tk.PayloadCodec()
+		return nil
+	})); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	// Nil ctx must not panic.
+	if err := router.ProcessTask(nil, hibiken.NewTask("document.review.v1", nil)); err != nil { //nolint:staticcheck // testing nil context resilience
+		t.Fatalf("ProcessTask(nil): %v", err)
+	}
+
+	// Caller-supplied PayloadCodecHeader must be stripped when task.PayloadCodec() is empty.
+	tk, err := task.New(task.Definition{Kind: "document.review.v1"}, []byte("raw"), task.WithHeader(PayloadCodecHeader, "spoofed"))
+	if err != nil {
+		t.Fatalf("task.New: %v", err)
+	}
+	at, _, err := taskToAsynq(tk)
+	if err != nil {
+		t.Fatalf("taskToAsynq: %v", err)
+	}
+	if err := router.ProcessTask(t.Context(), at); err != nil {
+		t.Fatalf("ProcessTask: %v", err)
+	}
+	if seenCodec != "" {
+		t.Fatalf("seenCodec = %q, want empty", seenCodec)
 	}
 }

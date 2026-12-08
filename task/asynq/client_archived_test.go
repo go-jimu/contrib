@@ -22,7 +22,7 @@ func TestEnqueueReplacesArchivedHolderOfTheID(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			enqueue := &sequencedEnqueueClient{errs: []error{holderErr, nil}}
-			archived := &fakeArchivedTasks{state: hibiken.TaskStateArchived, lastErr: "boom"}
+			archived := &fakeArchivedTasks{state: hibiken.TaskStateArchived, taskType: "document.review.v1", lastErr: "boom"}
 			var logs bytes.Buffer
 			client := newClient(enqueue, withArchived(archived, slog.New(slog.NewTextHandler(&logs, nil))))
 
@@ -143,8 +143,35 @@ func (f *sequencedEnqueueClient) EnqueueContext(context.Context, *hibiken.Task, 
 	return &hibiken.TaskInfo{ID: "doc-1"}, nil
 }
 
+// Intent: ErrDuplicateTask (uniqueness lock held by another live task) must not
+// delete an unrelated archived task that happens to share the ID with a
+// different kind or payload.
+func TestEnqueueDoesNotDeleteUnrelatedArchivedTaskOnUniqueConflict(t *testing.T) {
+	enqueue := &sequencedEnqueueClient{errs: []error{hibiken.ErrDuplicateTask}}
+	archived := &fakeArchivedTasks{
+		state:    hibiken.TaskStateArchived,
+		taskType: "document.review.v1",
+		payload:  []byte(`{"v":1}`),
+		lastErr:  "old err",
+	}
+	client := newClient(enqueue, withArchived(archived, slog.New(slog.DiscardHandler)))
+
+	tk, err := task.New(task.Definition{Kind: "document.review.v1"}, []byte(`{"v":2}`), task.WithID("doc-1"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := client.Enqueue(t.Context(), tk); !errors.Is(err, task.ErrDuplicate) {
+		t.Fatalf("Enqueue = %v, want ErrDuplicate", err)
+	}
+	if archived.deleted != "" || enqueue.calls != 1 {
+		t.Fatalf("unrelated archived task deleted=%q after %d enqueues", archived.deleted, enqueue.calls)
+	}
+}
+
 type fakeArchivedTasks struct {
 	state     hibiken.TaskState
+	taskType  string
+	payload   []byte
 	lastErr   string
 	deleteErr error
 	read      string
@@ -154,7 +181,14 @@ type fakeArchivedTasks struct {
 
 func (f *fakeArchivedTasks) GetTaskInfo(queue, id string) (*hibiken.TaskInfo, error) {
 	f.read = queue + "/" + id
-	return &hibiken.TaskInfo{ID: id, Queue: queue, State: f.state, LastErr: f.lastErr}, nil
+	return &hibiken.TaskInfo{
+		ID:      id,
+		Queue:   queue,
+		Type:    f.taskType,
+		Payload: f.payload,
+		State:   f.state,
+		LastErr: f.lastErr,
+	}, nil
 }
 
 func (f *fakeArchivedTasks) DeleteTask(queue, id string) error {

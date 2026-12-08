@@ -103,16 +103,16 @@
 // Scheduler.RegisterPeriodic work before and after Start. Both Worker and
 // Scheduler implement lifecycle.Service and lifecycle.Runner:
 //
-//   - Start validates readiness and starts the asynq background loops;
-//     Shutdown stops fetching and waits for running tasks up to ctx (or asynq's
-//     ShutdownTimeout). Shutdown is idempotent.
+//   - Start checks configuration and lifecycle state, then starts the asynq
+//     background loops; Shutdown stops fetching and waits for running tasks up
+//     to ctx (or asynq's ShutdownTimeout). Shutdown is idempotent.
 //   - Run starts and blocks until Shutdown is called or ctx ends, then drains
 //     and returns nil; it reports startup errors or lifecycle.ErrAlreadyRunning.
 //
 // Failures after startup surface through asynq hooks:
 // asynq.Config.ErrorHandler for handler errors,
 // asynq.Config.HealthCheckFunc for Redis connectivity, and
-// asynq.SchedulerOpts.EnqueueErrorHandler for periodic enqueue failures.
+// asynq.SchedulerOpts.PostEnqueueFunc for periodic enqueue outcomes.
 //
 // Shut down the Worker and Scheduler first, then Close the Client once
 // nothing enqueues through it.

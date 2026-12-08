@@ -156,7 +156,7 @@ func runScheduler(ctx context.Context, t task.Task) error {
 		"document.daily_review",
 		schedule,
 		t,
-		task.WithUnique(25*time.Hour),
+		task.WithUnique(23*time.Hour),
 		task.WithMaxRetry(3),
 	)
 	if err != nil {
