@@ -8,7 +8,7 @@
 //	db, err := jimuxorm.New(engine)             // contrib/transaction/xorm
 //	store, err := outboxxorm.New(db)
 //	err = store.CreateTable(ctx)                // or run Schema() in a migration
-//	ob, err := outbox.New(store, registry, ...) // components/ddd/event/outbox
+//	ob, err := outbox.New(store, registry, ...) // components/event/outbox
 //
 // Use cases run in db.Manager().Within, the transaction Insert joins; see
 // "Runtime composition" in package outbox for the rest.

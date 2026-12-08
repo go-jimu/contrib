@@ -12,7 +12,7 @@ import (
 	"github.com/apolloconfig/agollo/v5/extension"
 	"github.com/go-jimu/components/config"
 	"github.com/go-jimu/components/encoding"
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
 )
 
 type apollo struct {
@@ -162,7 +162,7 @@ func (e *apollo) load() []*config.KeyValue {
 		if !e.opt.originConfig {
 			kv, err := e.getConfig(ns)
 			if err != nil {
-				slog.Error("apollo get config failed", sloghelper.Error(err))
+				slog.Error("apollo get config failed", logging.Error(err))
 				continue
 			}
 			kvs = append(kvs, kv)
@@ -172,7 +172,7 @@ func (e *apollo) load() []*config.KeyValue {
 			(format(ns) == yaml || format(ns) == yml || format(ns) == json) {
 			kv, err := e.getOriginConfig(ns)
 			if err != nil {
-				slog.Error("apollo get config failed", sloghelper.Error(err))
+				slog.Error("apollo get config failed", logging.Error(err))
 				continue
 			}
 			kvs = append(kvs, kv)
@@ -180,7 +180,7 @@ func (e *apollo) load() []*config.KeyValue {
 		}
 		kv, err := e.getConfig(ns)
 		if err != nil {
-			slog.Error("apollo get config failed", sloghelper.Error(err))
+			slog.Error("apollo get config failed", logging.Error(err))
 			continue
 		}
 		kvs = append(kvs, kv)

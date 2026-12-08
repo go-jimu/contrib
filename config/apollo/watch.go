@@ -8,7 +8,7 @@ import (
 	"github.com/apolloconfig/agollo/v5/agcache"
 	"github.com/apolloconfig/agollo/v5/storage"
 	"github.com/go-jimu/components/config"
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
 )
 
 type watcher struct {
@@ -44,7 +44,7 @@ func (c *customChangeListener) onChange(namespace string, changes map[string]*st
 	// so the unchanged keys stay in config.
 	next, err := namespaceKeyValue(namespace, c.cacheOf(namespace))
 	if err != nil {
-		slog.Warn("apollo could not handle namespace", slog.String("namespace", namespace), sloghelper.Error(err))
+		slog.Warn("apollo could not handle namespace", slog.String("namespace", namespace), logging.Error(err))
 		return nil
 	}
 	return append(kv, next)

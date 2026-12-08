@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-jimu/components/ddd/event"
-	"github.com/go-jimu/components/ddd/event/outbox"
+	"github.com/go-jimu/components/event"
+	"github.com/go-jimu/components/event/outbox"
 	jimuxorm "github.com/go-jimu/contrib/transaction/xorm"
 	xormio "xorm.io/xorm"
 )
@@ -207,10 +207,11 @@ func (s *Store) RetryFailed(ctx context.Context, handlers []string, at time.Time
 		return 0, nil
 	}
 	placeholders, handlerArgs := in(handlers)
-	return s.affected(ctx, fmt.Sprintf(
+	n, err := s.affected(ctx, fmt.Sprintf(
 		"UPDATE `%s` SET status = ?, next_attempt_at = ?, updated_at = ? WHERE status = ? AND handler IN (%s)",
 		s.table, placeholders),
 		append([]any{int(outbox.StatusPending), micros(at), now(), int(outbox.StatusFailed)}, handlerArgs...)...)
+	return int(n), err
 }
 
 // Skip implements outbox.Store.
@@ -230,8 +231,8 @@ func (s *Store) Skip(ctx context.Context, id string, index int) error {
 }
 
 // Purge implements outbox.Store, deleting in batches.
-func (s *Store) Purge(ctx context.Context, before time.Time) (int, error) {
-	total := 0
+func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
+	var total int64
 	for {
 		n, err := s.affected(ctx, fmt.Sprintf("DELETE FROM `%s` WHERE status = ? AND updated_at < ? LIMIT %d", s.table, purgeBatch),
 			int(outbox.StatusDone), micros(before))
@@ -295,7 +296,7 @@ func (s *Store) fenced(ctx context.Context, lease outbox.Lease, set string, args
 
 // affected runs one statement on db.Session, joining ctx's transaction when
 // there is one, and returns the rows it affected.
-func (s *Store) affected(ctx context.Context, query string, args ...any) (int, error) {
+func (s *Store) affected(ctx context.Context, query string, args ...any) (int64, error) {
 	session, err := s.db.Session(ctx)
 	if err != nil {
 		return 0, err
@@ -304,8 +305,7 @@ func (s *Store) affected(ctx context.Context, query string, args ...any) (int, e
 	if err != nil {
 		return 0, err
 	}
-	n, err := result.RowsAffected()
-	return int(n), err
+	return result.RowsAffected()
 }
 
 func (s *Store) exec(ctx context.Context, query string) error {

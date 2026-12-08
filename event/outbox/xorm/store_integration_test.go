@@ -13,9 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/event"
-	"github.com/go-jimu/components/ddd/event/outbox"
-	"github.com/go-jimu/components/ddd/event/outbox/outboxtest"
+	"github.com/go-jimu/components/event"
+	"github.com/go-jimu/components/event/outbox"
+	"github.com/go-jimu/components/event/outbox/outboxtest"
+	"github.com/go-jimu/components/retry"
 	"github.com/go-jimu/components/transaction"
 	outboxxorm "github.com/go-jimu/contrib/event/outbox/xorm"
 	jimuxorm "github.com/go-jimu/contrib/transaction/xorm"
@@ -332,7 +333,8 @@ func TestIntegrationHandlerWritesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ob, err := outbox.New(store, registry, outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-		outbox.WithPollInterval(10*time.Millisecond), outbox.WithBackoff(time.Millisecond, time.Millisecond))
+		outbox.WithPollInterval(10*time.Millisecond),
+		outbox.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Millisecond, Jitter: retry.JitterNone})))
 	if err != nil {
 		t.Fatal(err)
 	}
