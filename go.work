@@ -15,6 +15,7 @@ use (
 	./message/kafka
 	./observe/otel
 	./task/asynq
+	./transaction/mysql
 	./transaction/pgx
 	./transaction/xorm
 )
