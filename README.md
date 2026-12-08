@@ -16,13 +16,17 @@ actually use.
 | `config/kubernetes` | `components/config` | Kubernetes ConfigMap |
 | `config/nacos` | `components/config` | Nacos |
 | `transaction/xorm` | `components/transaction` | xorm (MySQL conflicts) |
+| `transaction/mysql` | `components/transaction` | database/sql (MySQL conflicts; sqlc-compatible executor) |
 | `transaction/pgx` | `components/transaction` | pgx (PostgreSQL conflicts) |
 | `event/outbox/xorm` | `components/event/outbox` | xorm (MySQL 8.0+ outbox records) |
+| `event/outbox/mysql` | `components/event/outbox` | database/sql (MySQL 8.0+ outbox records) |
 | `event/outbox/pgx` | `components/event/outbox` | pgx (PostgreSQL 12+ outbox records) |
 | `message/kafka` | `components/message` | Kafka through franz-go |
 | `message/inbox/xorm` | `components/message/inbox` | xorm (MySQL consumer deduplication) |
+| `message/inbox/mysql` | `components/message/inbox` | database/sql (MySQL consumer deduplication) |
 | `message/inbox/pgx` | `components/message/inbox` | pgx (PostgreSQL consumer deduplication) |
 | `idempotency/xorm` | `components/idempotency` | xorm (MySQL lease-fenced snapshots) |
+| `idempotency/mysql` | `components/idempotency` | database/sql (MySQL lease-fenced snapshots) |
 | `idempotency/pgx` | `components/idempotency` | pgx (PostgreSQL lease-fenced snapshots) |
 | `observe/otel` | `components/observe`, `components/logging` | OpenTelemetry (tracing, metrics, propagation, slog) |
 | `task/asynq` | `components/task` | asynq |
@@ -42,6 +46,7 @@ go get github.com/go-jimu/contrib/config/etcd@latest
 go get github.com/go-jimu/contrib/message/kafka@latest
 go get github.com/go-jimu/contrib/message/inbox/xorm@latest
 go get github.com/go-jimu/contrib/idempotency/xorm@latest
+go get github.com/go-jimu/contrib/transaction/mysql@latest
 go get github.com/go-jimu/contrib/transaction/pgx@latest
 go get github.com/go-jimu/contrib/observe/otel@latest
 ```
@@ -91,7 +96,7 @@ Run benchmarks:
 make benchmark
 ```
 
-Kafka, xorm, and pgx integration tests are build-tagged and require Docker:
+Kafka, xorm, MySQL, and pgx integration tests are build-tagged and require Docker:
 
 ```sh
 cd message/kafka          # or any transaction, event/outbox, message/inbox, or idempotency module
