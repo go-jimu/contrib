@@ -41,18 +41,23 @@ func ExampleNewTraceObserver() {
 
 	obs := otelobs.NewTraceObserver(tp)
 	_, end := obs.Start(context.Background(), observe.Operation{
-		Component: "message.kafka",
-		Action:    "publish",
+		Component: observe.ComponentMessage,
+		Action:    observe.ActionHandle,
+		Role:      observe.RoleConsumer,
 		Kind:      "order.created",
 	})
 	end(observe.Result{Outcome: observe.OutcomeSuccess})
 
 	for _, sp := range exp.GetSpans() {
-		fmt.Println(sp.Name, sp.SpanKind)
+		for _, kv := range sp.Attributes {
+			if kv.Key == observe.AttrMessageKind {
+				fmt.Println(sp.Name, sp.SpanKind, kv.Key, kv.Value.AsString())
+			}
+		}
 	}
 
 	// Output:
-	// message.kafka.publish producer
+	// message.handle consumer message_kind order.created
 }
 
 func ExampleLogAttrs() {

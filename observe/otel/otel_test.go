@@ -141,13 +141,17 @@ func TestNewTraceObserverSpanNamesKindsAndOptions(t *testing.T) {
 			wantName string
 			wantKind trace.SpanKind
 		}{
-			{op: observe.Operation{Component: "message.kafka", Action: "publish"}, wantName: "message.kafka.publish", wantKind: trace.SpanKindProducer},
-			{op: observe.Operation{Component: "event.inmem", Action: "dispatch"}, wantName: "event.inmem.dispatch", wantKind: trace.SpanKindProducer},
-			{op: observe.Operation{Component: "task.asynq", Action: "enqueue"}, wantName: "task.asynq.enqueue", wantKind: trace.SpanKindProducer},
-			{op: observe.Operation{Component: "message.kafka", Action: "consume"}, wantName: "message.kafka.consume", wantKind: trace.SpanKindConsumer},
-			{op: observe.Operation{Component: "task", Action: "handle"}, wantName: "task.handle", wantKind: trace.SpanKindConsumer},
+			{op: observe.Operation{Component: "message", Action: "publish", Role: observe.RoleProducer}, wantName: "message.publish", wantKind: trace.SpanKindProducer},
+			{op: observe.Operation{Component: "message", Action: "handle", Role: observe.RoleConsumer}, wantName: "message.handle", wantKind: trace.SpanKindConsumer},
+			{op: observe.Operation{Component: "task", Action: "handle", Role: observe.RoleConsumer}, wantName: "task.handle", wantKind: trace.SpanKindConsumer},
+			{op: observe.Operation{Component: "event.outbox", Action: "handle", Role: observe.RoleConsumer}, wantName: "event.outbox.handle", wantKind: trace.SpanKindConsumer},
+			// The Action no longer decides the kind: event.inmem runs its
+			// handlers in the dispatching process, so neither is a boundary.
+			{op: observe.Operation{Component: "event.inmem", Action: "dispatch"}, wantName: "event.inmem.dispatch", wantKind: trace.SpanKindInternal},
+			{op: observe.Operation{Component: "event.inmem", Action: "handle"}, wantName: "event.inmem.handle", wantKind: trace.SpanKindInternal},
+			{op: observe.Operation{Component: "event.outbox", Action: "retry"}, wantName: "event.outbox.retry", wantKind: trace.SpanKindInternal},
 			{op: observe.Operation{Component: "idempotency", Action: "execute"}, wantName: "idempotency.execute", wantKind: trace.SpanKindInternal},
-			{op: observe.Operation{Component: "event.outbox"}, wantName: "event.outbox", wantKind: trace.SpanKindInternal},
+			{op: observe.Operation{Component: "custom", Role: observe.Role(9)}, wantName: "custom", wantKind: trace.SpanKindInternal},
 			{op: observe.Operation{Action: "complete"}, wantName: "complete", wantKind: trace.SpanKindInternal},
 			{op: observe.Operation{}, wantName: "operation", wantKind: trace.SpanKindInternal},
 		}
@@ -269,22 +273,24 @@ func TestNewTraceObserverComponentAttributes(t *testing.T) {
 			},
 		},
 		{
-			name: "message.kafka",
+			name: "message",
 			op: observe.Operation{
-				Component: "message.kafka",
-				Action:    "publish",
+				Component: "message",
+				Action:    "consume",
 				Kind:      "order.paid",
 				Key:       "order-9",
 				ID:        "msg-9",
-				Handler:   "pub",
+				Handler:   "billing",
+				Queue:     "orders",
 			},
 			want: map[string]any{
-				observe.AttrComponent:   "message.kafka",
-				observe.AttrOperation:   "publish",
+				observe.AttrComponent:   "message",
+				observe.AttrOperation:   "consume",
 				observe.AttrMessageKind: "order.paid",
 				observe.AttrMessageKey:  "order-9",
 				observe.AttrMessageID:   "msg-9",
-				"handler":               "pub",
+				observe.AttrConsumer:    "billing",
+				observe.AttrQueue:       "orders",
 			},
 		},
 		{
@@ -315,10 +321,29 @@ func TestNewTraceObserverComponentAttributes(t *testing.T) {
 				Scope:     "checkout",
 			},
 			want: map[string]any{
-				observe.AttrComponent: "idempotency",
-				observe.AttrOperation: "execute",
-				"key":                 "idem-key-1",
-				observe.AttrScope:     "checkout",
+				observe.AttrComponent:      "idempotency",
+				observe.AttrOperation:      "execute",
+				observe.AttrIdempotencyKey: "idem-key-1",
+				observe.AttrScope:          "checkout",
+			},
+		},
+		{
+			name: "unlisted component",
+			op: observe.Operation{
+				Component: "billing.sync",
+				Action:    "run",
+				Kind:      "invoice",
+				Key:       "inv-1",
+				ID:        "job-1",
+				Handler:   "nightly",
+			},
+			want: map[string]any{
+				observe.AttrComponent: "billing.sync",
+				observe.AttrOperation: "run",
+				observe.AttrKind:      "invoice",
+				observe.AttrKey:       "inv-1",
+				observe.AttrID:        "job-1",
+				observe.AttrHandler:   "nightly",
 			},
 		},
 	}
@@ -484,6 +509,7 @@ func TestNewMetricObserverRecordsBoundedAttributes(t *testing.T) {
 		_, end := obs.Start(t.Context(), observe.Operation{
 			Component: "event.outbox",
 			Action:    "handle",
+			Role:      observe.RoleConsumer,
 			Kind:      "order.created",
 			Key:       "order-" + id,
 			ID:        id,
@@ -547,12 +573,15 @@ func TestNewMetricObserverRecordsBoundedAttributes(t *testing.T) {
 			t.Errorf("metric attr[%q] = %v (exists=%v), want %#v", k, got.AsInterface(), exists, wantVal)
 		}
 	}
+	if len(attrs) != len(wantAttrs) {
+		t.Errorf("metric attrs = %v, want only %v", attrs, wantAttrs)
+	}
 	for _, forbidden := range []string{
 		observe.AttrRecordID,
 		observe.AttrEventKey,
 		observe.AttrAttempt,
-		"id",
-		"key",
+		observe.AttrID,
+		observe.AttrKey,
 	} {
 		if _, exists := attrs[forbidden]; exists {
 			t.Errorf("forbidden high-cardinality attribute %q leaked onto metric", forbidden)
@@ -970,8 +999,9 @@ func TestTraceAndMetricEdgeCasesAndConcurrency(t *testing.T) {
 		return trace.SpanKindUnspecified
 	}))
 	_, endPub := traceObs.Start(t.Context(), observe.Operation{
-		Component: "message.inbox.xorm",
-		Action:    "handle",
+		Component: observe.ComponentMessageInbox,
+		Action:    observe.ActionHandle,
+		Role:      observe.RoleConsumer,
 		Handler:   "billing-consumer",
 	})
 	endPub(observe.Result{Outcome: observe.OutcomeDuplicate, Err: errors.New("dup err")})
@@ -990,7 +1020,7 @@ func TestTraceAndMetricEdgeCasesAndConcurrency(t *testing.T) {
 		t.Errorf("fallback SpanKind = %v, want Consumer", spans[0].SpanKind)
 	}
 	if got := attrMap(spans[0].Attributes)[observe.AttrConsumer].AsString(); got != "billing-consumer" {
-		t.Errorf("message.inbox.xorm consumer attr = %q, want billing-consumer", got)
+		t.Errorf("message.inbox consumer attr = %q, want billing-consumer", got)
 	}
 	if spans[0].Status.Code != codes.Error {
 		t.Errorf("OutcomeDuplicate with non-nil Err status = %v, want Error", spans[0].Status.Code)

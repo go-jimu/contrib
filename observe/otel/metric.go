@@ -151,7 +151,7 @@ func (o *metricObserver) Start(ctx context.Context, op observe.Operation) (conte
 }
 
 func metricAttributes(op observe.Operation, res observe.Result) []attribute.KeyValue {
-	keys := keysForComponent(op.Component)
+	keys := op.AttrKeys()
 	attrs := make([]attribute.KeyValue, 0, 8)
 	if op.Component != "" {
 		attrs = append(attrs, attribute.String(observe.AttrComponent, op.Component))
@@ -164,10 +164,10 @@ func metricAttributes(op observe.Operation, res observe.Result) []attribute.KeyV
 	}
 	attrs = append(attrs, attribute.Bool(observe.AttrFinal, res.Final))
 	if op.Kind != "" {
-		attrs = append(attrs, attribute.String(keys.kind, op.Kind))
+		attrs = append(attrs, attribute.String(keys.Kind, op.Kind))
 	}
 	if op.Handler != "" {
-		attrs = append(attrs, attribute.String(keys.handler, op.Handler))
+		attrs = append(attrs, attribute.String(keys.Handler, op.Handler))
 	}
 	if op.Queue != "" {
 		attrs = append(attrs, attribute.String(observe.AttrQueue, op.Queue))

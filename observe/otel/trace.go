@@ -2,7 +2,6 @@ package otel
 
 import (
 	"context"
-	"strings"
 	"sync"
 
 	"github.com/go-jimu/components/observe"
@@ -63,8 +62,9 @@ func WithSpanName(fn func(observe.Operation) string) TraceOption {
 	}
 }
 
-// WithSpanKind overrides how trace.SpanKind is chosen for an Operation. Nil
-// functions are ignored.
+// WithSpanKind overrides how trace.SpanKind is chosen for an Operation, by
+// default from Operation.Role. A function returning SpanKindUnspecified
+// falls back to the default; nil functions are ignored.
 func WithSpanKind(fn func(observe.Operation) trace.SpanKind) TraceOption {
 	return func(c *traceConfig) {
 		if fn != nil {
@@ -161,11 +161,13 @@ func defaultSpanName(op observe.Operation) string {
 	}
 }
 
+// defaultSpanKind maps the Role the component set: the component knows
+// whether its work crosses a process boundary, so the Action is not guessed.
 func defaultSpanKind(op observe.Operation) trace.SpanKind {
-	switch op.Action {
-	case "publish", "dispatch", "enqueue":
+	switch op.Role {
+	case observe.RoleProducer:
 		return trace.SpanKindProducer
-	case "consume", "handle":
+	case observe.RoleConsumer:
 		return trace.SpanKindConsumer
 	default:
 		return trace.SpanKindInternal
@@ -184,55 +186,8 @@ func isFailureOutcome(res observe.Result) bool {
 	}
 }
 
-type attrKeys struct {
-	kind    string
-	key     string
-	id      string
-	handler string
-}
-
-func keysForComponent(component string) attrKeys {
-	switch {
-	case component == "event" || strings.HasPrefix(component, "event."):
-		return attrKeys{
-			kind:    observe.AttrEventKind,
-			key:     observe.AttrEventKey,
-			id:      observe.AttrRecordID,
-			handler: observe.AttrEventHandler,
-		}
-	case component == "message.inbox" || strings.HasPrefix(component, "message.inbox."):
-		return attrKeys{
-			kind:    observe.AttrMessageKind,
-			key:     observe.AttrMessageKey,
-			id:      observe.AttrMessageID,
-			handler: observe.AttrConsumer,
-		}
-	case component == "message" || strings.HasPrefix(component, "message."):
-		return attrKeys{
-			kind:    observe.AttrMessageKind,
-			key:     observe.AttrMessageKey,
-			id:      observe.AttrMessageID,
-			handler: "handler",
-		}
-	case component == "task" || strings.HasPrefix(component, "task."):
-		return attrKeys{
-			kind:    observe.AttrTaskKind,
-			key:     "key",
-			id:      observe.AttrTaskID,
-			handler: "handler",
-		}
-	default:
-		return attrKeys{
-			kind:    "kind",
-			key:     "key",
-			id:      "id",
-			handler: "handler",
-		}
-	}
-}
-
 func spanAttributes(op observe.Operation) []attribute.KeyValue {
-	keys := keysForComponent(op.Component)
+	keys := op.AttrKeys()
 	attrs := make([]attribute.KeyValue, 0, 9)
 	if op.Component != "" {
 		attrs = append(attrs, attribute.String(observe.AttrComponent, op.Component))
@@ -241,16 +196,16 @@ func spanAttributes(op observe.Operation) []attribute.KeyValue {
 		attrs = append(attrs, attribute.String(observe.AttrOperation, op.Action))
 	}
 	if op.Kind != "" {
-		attrs = append(attrs, attribute.String(keys.kind, op.Kind))
+		attrs = append(attrs, attribute.String(keys.Kind, op.Kind))
 	}
 	if op.Key != "" {
-		attrs = append(attrs, attribute.String(keys.key, op.Key))
+		attrs = append(attrs, attribute.String(keys.Key, op.Key))
 	}
 	if op.ID != "" {
-		attrs = append(attrs, attribute.String(keys.id, op.ID))
+		attrs = append(attrs, attribute.String(keys.ID, op.ID))
 	}
 	if op.Handler != "" {
-		attrs = append(attrs, attribute.String(keys.handler, op.Handler))
+		attrs = append(attrs, attribute.String(keys.Handler, op.Handler))
 	}
 	if op.Queue != "" {
 		attrs = append(attrs, attribute.String(observe.AttrQueue, op.Queue))

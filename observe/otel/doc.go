@@ -30,10 +30,14 @@
 // # Tracing
 //
 // NewTraceObserver starts one span per observe.Operation, named
-// "<component>.<action>" by default (override with WithSpanName), with
-// SpanKindProducer for publish/dispatch/enqueue, SpanKindConsumer for
-// consume/handle, and SpanKindInternal otherwise (override with WithSpanKind).
-// Attributes use the canonical snake_case keys from components/observe.
+// "<component>.<action>" by default (override with WithSpanName). Its span
+// kind follows Operation.Role, which the component sets: SpanKindProducer
+// for RoleProducer, SpanKindConsumer for RoleConsumer, and SpanKindInternal
+// otherwise (override with WithSpanKind). Attribute names come from
+// components/observe: Operation.AttrKeys names Kind, Key, ID, and Handler
+// for the operation's component, such as message_kind for "message" and
+// event_kind for "event.outbox", and the Attr* constants name the rest, so
+// span attributes match the fields of the components' logs.
 //
 // On completion, OutcomeSuccess and OutcomeDuplicate (with nil Err) leave the
 // span status Unset; all failure outcomes record Err (when non-nil) and set
@@ -47,10 +51,12 @@
 //   - <prefix>.total (Int64Counter, unit "{operation}")
 //   - <prefix>.duration (Float64Histogram, unit "s")
 //
-// Metric attributes include only bounded-cardinality dimensions (component,
-// operation, outcome, final, and non-empty kind/handler/queue/scope). High-
-// cardinality identifiers (Operation.ID, Operation.Key, and Operation.Attempt)
-// are recorded on spans only and are excluded from metrics.
+// Metric attributes include only the bounded-cardinality dimensions that
+// observe.Operation names: component, operation, outcome, final, and the
+// non-empty Kind, Handler, Queue, and Scope, under the same names as on
+// spans. Operation.ID, Key, and Attempt identify one piece of work, so they
+// are recorded on spans only. Role is not a metric attribute: component and
+// operation determine it.
 //
 // # Logging
 //
