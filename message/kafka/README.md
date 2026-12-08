@@ -153,8 +153,14 @@ func run(ctx context.Context) error {
 handlers at once. `Shutdown` stops polling and lets them finish first.
 
 `RetryPolicy` retries a handler failure in place, after a backoff, keeping the
-partition's order, and drops the record after 3 attempts. See "Consumer
+partition's order, and drops the record after 3 attempts. `MaxAttempts`,
+`UnlimitedAttempts`, and `MaxElapsed` size that budget; see "Consumer
 failures" in the package documentation before picking one.
+
+Upgrading from v0.5: the default retry backoff gained full jitter. v0.5 waited
+1s, 2s, 4s, … up to 1m; v1 waits a random time between 0 and each of those
+caps, so 3 attempts now span a few seconds at most. Set `WithRetryBackoff`
+with `retry.JitterNone` to keep the v0.5 delays.
 
 ## Failed messages
 
