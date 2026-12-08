@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 )
 
 // Intent (A9): the default classification retries only failures a retry can
@@ -75,22 +75,14 @@ func TestDropAndCommitPolicyDrops(t *testing.T) {
 	}
 }
 
-// Intent: the default backoff starts at 1s, doubles, and caps at 1 minute
+// Intent: the default backoff returns jittered exponential delays in [0, 1m]
 // without overflowing for large attempts.
-func TestDefaultRetryBackoff(t *testing.T) {
-	tests := map[int]time.Duration{
-		0:    time.Second,
-		1:    time.Second,
-		2:    2 * time.Second,
-		3:    4 * time.Second,
-		6:    32 * time.Second,
-		7:    time.Minute, // 64s is capped
-		8:    time.Minute,
-		1000: time.Minute,
-	}
-	for attempt, want := range tests {
-		if got := DefaultRetryBackoff(attempt); got != want {
-			t.Errorf("DefaultRetryBackoff(%d) = %v, want %v", attempt, got, want)
+func TestDefaultRetryBackoffBounds(t *testing.T) {
+	b := defaultConfig().retryBackoff
+	for _, attempt := range []int{0, 1, 2, 3, 6, 7, 8, 1000} {
+		got := b.Next(attempt)
+		if got < 0 || got > time.Minute {
+			t.Errorf("default backoff Next(%d) = %v, want in [0, 1m]", attempt, got)
 		}
 	}
 }

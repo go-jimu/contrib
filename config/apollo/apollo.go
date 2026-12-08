@@ -12,7 +12,7 @@ import (
 	"github.com/apolloconfig/agollo/v5/extension"
 	"github.com/go-jimu/components/config"
 	"github.com/go-jimu/components/encoding"
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
 )
 
 type apollo struct {
@@ -29,7 +29,7 @@ const (
 
 var formats map[string]struct{}
 
-// Option is apollo option
+// Option configures NewSource.
 type Option func(*options)
 
 type options struct {
@@ -43,63 +43,66 @@ type options struct {
 	originConfig   bool
 }
 
-// WithAppID with apollo config app id
+// WithAppID sets the Apollo app ID.
 func WithAppID(appID string) Option {
 	return func(o *options) {
 		o.appid = appID
 	}
 }
 
-// WithCluster with apollo config cluster
+// WithCluster sets the Apollo cluster.
 func WithCluster(cluster string) Option {
 	return func(o *options) {
 		o.cluster = cluster
 	}
 }
 
-// WithEndpoint with apollo config conf server ip
+// WithEndpoint sets the address of the Apollo config server.
 func WithEndpoint(endpoint string) Option {
 	return func(o *options) {
 		o.endpoint = endpoint
 	}
 }
 
-// WithEnableBackup with apollo config enable backup config
+// WithEnableBackup makes agollo write the config it fetches to a local
+// backup file.
 func WithEnableBackup() Option {
 	return func(o *options) {
 		o.isBackupConfig = true
 	}
 }
 
-// WithDisableBackup with apollo config enable backup config
+// WithDisableBackup turns the local backup off.
 func WithDisableBackup() Option {
 	return func(o *options) {
 		o.isBackupConfig = false
 	}
 }
 
-// WithSecret with apollo config app secret
+// WithSecret sets the Apollo app secret.
 func WithSecret(secret string) Option {
 	return func(o *options) {
 		o.secret = secret
 	}
 }
 
-// WithNamespace with apollo config namespace name
+// WithNamespace sets the namespaces to load, comma-separated.
 func WithNamespace(name string) Option {
 	return func(o *options) {
 		o.namespace = name
 	}
 }
 
-// WithBackupPath with apollo config backupPath
+// WithBackupPath sets the directory of the local backup.
 func WithBackupPath(backupPath string) Option {
 	return func(o *options) {
 		o.backupPath = backupPath
 	}
 }
 
-// WithOriginalConfig use the original configuration file without parse processing
+// WithOriginalConfig loads JSON and YAML namespaces as their original text
+// instead of parsing them into keys. It registers its parsers with agollo for
+// the whole process.
 func WithOriginalConfig() Option {
 	return func(o *options) {
 		extension.AddFormatParser(constant.JSON, &jsonExtParser{})
@@ -109,6 +112,8 @@ func WithOriginalConfig() Option {
 	}
 }
 
+// NewSource returns the config.Source of the Apollo namespaces WithNamespace
+// names.
 func NewSource(opts ...Option) config.Source {
 	op := options{}
 	for _, o := range opts {
@@ -147,7 +152,6 @@ func format(ns string) string {
 		return json
 	}
 	if _, ok := formats[suffix]; !ok {
-		// fallback
 		return json
 	}
 
@@ -162,7 +166,7 @@ func (e *apollo) load() []*config.KeyValue {
 		if !e.opt.originConfig {
 			kv, err := e.getConfig(ns)
 			if err != nil {
-				slog.Error("apollo get config failed", sloghelper.Error(err))
+				slog.Error("apollo get config failed", logging.Error(err))
 				continue
 			}
 			kvs = append(kvs, kv)
@@ -172,7 +176,7 @@ func (e *apollo) load() []*config.KeyValue {
 			(format(ns) == yaml || format(ns) == yml || format(ns) == json) {
 			kv, err := e.getOriginConfig(ns)
 			if err != nil {
-				slog.Error("apollo get config failed", sloghelper.Error(err))
+				slog.Error("apollo get config failed", logging.Error(err))
 				continue
 			}
 			kvs = append(kvs, kv)
@@ -180,7 +184,7 @@ func (e *apollo) load() []*config.KeyValue {
 		}
 		kv, err := e.getConfig(ns)
 		if err != nil {
-			slog.Error("apollo get config failed", sloghelper.Error(err))
+			slog.Error("apollo get config failed", logging.Error(err))
 			continue
 		}
 		kvs = append(kvs, kv)
@@ -199,8 +203,11 @@ func namespaceKeyValue(ns string, cache agcache.CacheInterface) (*config.KeyValu
 	next := map[string]interface{}{}
 	if cache != nil {
 		cache.Range(func(key, value interface{}) bool {
-			// all values are out properties format
-			resolve(genKey(ns, key.(string)), value, next)
+			k, ok := key.(string)
+			if !ok {
+				return true
+			}
+			resolve(genKey(ns, k), value, next)
 			return true
 		})
 	}
@@ -217,14 +224,21 @@ func namespaceKeyValue(ns string, cache agcache.CacheInterface) (*config.KeyValu
 }
 
 func (e apollo) getOriginConfig(ns string) (*config.KeyValue, error) {
-	value, err := e.client.GetConfigCache(ns).Get("content")
+	cache := e.client.GetConfigCache(ns)
+	if cache == nil {
+		return nil, fmt.Errorf("apollo: nil config cache for namespace %q", ns)
+	}
+	value, err := cache.Get("content")
 	if err != nil {
 		return nil, err
 	}
-	// serialize the namespace content KeyValue into bytes.
+	str, ok := value.(string)
+	if !ok {
+		return nil, fmt.Errorf("apollo: unexpected content type %T for namespace %q", value, ns)
+	}
 	return &config.KeyValue{
 		Key:    ns,
-		Value:  []byte(value.(string)),
+		Value:  []byte(str),
 		Format: format(ns),
 	}, nil
 }
@@ -241,10 +255,10 @@ func (e *apollo) Watch() (config.Watcher, error) {
 	return w, nil
 }
 
-// resolve convert kv pair into one map[string]interface{} by split key into different
-// map level. such as: app.name = "application" => map[app][name] = "application"
+// resolve stores value in target under key, split on dots into nested maps:
+// app.name = "application" becomes target[app][name] = "application". A key
+// that collides with a non-map value is logged and dropped.
 func resolve(key string, value interface{}, target map[string]interface{}) {
-	// expand key "aaa.bbb" into map[aaa]map[bbb]interface{}
 	keys := strings.Split(key, ".")
 	last := len(keys) - 1
 	cursor := target
@@ -255,18 +269,14 @@ func resolve(key string, value interface{}, target map[string]interface{}) {
 			break
 		}
 
-		// not the last key, be deeper
 		v, ok := cursor[k]
 		if !ok {
-			// create a new map
 			deeper := make(map[string]interface{})
 			cursor[k] = deeper
 			cursor = deeper
 			continue
 		}
 
-		// current exists, then check existing value type, if it's not map
-		// that means duplicate keys, and at least one is not map instance.
 		if cursor, ok = v.(map[string]interface{}); !ok {
 			slog.Warn("duplicate key", slog.String("key", strings.Join(keys[:i+1], ".")))
 			break
@@ -274,8 +284,8 @@ func resolve(key string, value interface{}, target map[string]interface{}) {
 	}
 }
 
-// genKey got the key of config.KeyValue pair.
-// eg: namespace.ext with subKey got namespace.subKey
+// genKey returns the config key of sub in namespace ns: namespace.ext and
+// sub give namespace.sub.
 func genKey(ns, sub string) string {
 	arr := strings.Split(ns, ".")
 	if len(arr) == 1 {

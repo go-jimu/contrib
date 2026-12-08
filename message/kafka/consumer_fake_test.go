@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
 	testdata "github.com/go-jimu/components/encoding/testdata"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/retry"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 )
@@ -31,6 +32,8 @@ type fakeConsumerClient struct {
 	// polled receives the ctx of the first poll, so a test can wait for
 	// Run's stop.
 	polled chan context.Context
+	// ping, when set, answers Ping; nil reaches a broker at once.
+	ping func(context.Context) error
 
 	pollCount     int
 	pollMax       []int
@@ -46,6 +49,13 @@ func (f *fakeConsumerClient) event(e string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.events = append(f.events, e)
+}
+
+func (f *fakeConsumerClient) Ping(ctx context.Context) error {
+	if f.ping != nil {
+		return f.ping(ctx)
+	}
+	return nil
 }
 
 func (f *fakeConsumerClient) PollRecords(ctx context.Context, maxRecords int) kgo.Fetches {
@@ -146,8 +156,9 @@ func (f *fakeConsumerClient) committedOffsets() [][]string {
 
 // scheduledResume is one call to the consumer's afterFunc.
 type scheduledResume struct {
-	delay time.Duration
-	fn    func()
+	delay   time.Duration
+	fn      func()
+	stopped bool
 }
 
 // resumeRecorder replaces time.AfterFunc so a test fires resumes itself.
@@ -156,10 +167,24 @@ type resumeRecorder struct {
 	scheduled []scheduledResume
 }
 
-func (r *resumeRecorder) afterFunc(delay time.Duration, fn func()) {
+func (r *resumeRecorder) afterFunc(delay time.Duration, fn func()) func() bool {
+	r.mu.Lock()
+	idx := len(r.scheduled)
+	r.scheduled = append(r.scheduled, scheduledResume{delay: delay, fn: fn})
+	r.mu.Unlock()
+	return func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		wasActive := !r.scheduled[idx].stopped
+		r.scheduled[idx].stopped = true
+		return wasActive
+	}
+}
+
+func (r *resumeRecorder) stopped(i int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.scheduled = append(r.scheduled, scheduledResume{delay: delay, fn: fn})
+	return i < len(r.scheduled) && r.scheduled[i].stopped
 }
 
 func (r *resumeRecorder) delays() []time.Duration {
@@ -313,9 +338,9 @@ func newHarness(t *testing.T, policy FailurePolicy, opts ...Option) *testHarness
 	}
 	cfg := testConsumerConfig()
 	WithErrorObserver(h.observed.observe)(&cfg)
-	WithRetryBackoff(func(attempt int) time.Duration {
+	WithRetryBackoff(retry.BackoffFunc(func(attempt int) time.Duration {
 		return time.Duration(attempt) * 100 * time.Millisecond
-	})(&cfg)
+	}))(&cfg)
 	for _, opt := range opts {
 		opt(&cfg)
 	}

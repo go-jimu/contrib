@@ -5,7 +5,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
+	"github.com/go-jimu/components/retry"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 )
@@ -19,33 +21,18 @@ type TopicResolver func(message.Message) (string, error)
 // StageDecode.
 type KindResolver func(*kgo.Record) (message.Kind, error)
 
-// PayloadResolver is the upstream transport-neutral message payload resolver.
-// A *message.PayloadRegistry is the usual value.
+// PayloadResolver is message.PayloadResolver, usually a
+// *message.PayloadRegistry.
 type PayloadResolver = message.PayloadResolver
 
-// Deprecated: use ErrorObserver. ErrorHandler return values no longer control
-// message-level failure flow.
-type ErrorHandler func(context.Context, Error) error
-
-// ErrorObserver sees every consumer failure, for logging, alerting, and
-// metrics; the policies alone decide what happens to the record. It sees
-// failures the policy then retries too: Error.Final marks the last one. See
-// the concurrency contract in Handlers, and Shutdown, in the package
-// documentation.
+// ErrorObserver sees every consumer failure, retried ones included, for
+// Kafka-specific alerts and metrics; the policies alone decide what happens
+// to the record. See "Handlers" and "Shutdown".
 type ErrorObserver func(context.Context, Error)
 
-// Recoverer takes each record the Consumer's FailurePolicy drops, before its
-// offset is committed; the Error carries the source Record. Return nil to
-// settle the record; an error keeps it and calls the Recoverer again after the
-// backoff. See Recoverer in the package documentation.
+// Recoverer keeps each record the Consumer's FailurePolicy drops; the Error
+// carries the source Record. See "Recoverer".
 type Recoverer func(context.Context, Error) error
-
-// RetryBackoff returns the delay before attempt+1, after attempt failed
-// attempts at a record (attempt starts at 1).
-type RetryBackoff func(attempt int) time.Duration
-
-// PublishBackoff returns the delay before the next publish retry attempt.
-type PublishBackoff func(attempt int) time.Duration
 
 // Option configures NewPublisher, NewConsumer, and NewShareConsumer. Each
 // option names what it affects; the others ignore it.
@@ -66,9 +53,11 @@ type config struct {
 	defaultKindResolver bool
 	payloadResolver     PayloadResolver
 	errorObserver       ErrorObserver
+	observer            observe.Observer
+	propagator          observe.Propagator
 	logger              *slog.Logger
 	recoverer           Recoverer
-	retryBackoff        RetryBackoff
+	retryBackoff        retry.Backoff
 	handlerTimeout      time.Duration
 	recordContext       func(context.Context, *kgo.Record) context.Context
 	commitTimeout       time.Duration
@@ -76,7 +65,7 @@ type config struct {
 	concurrency         int
 	maxPollRecordsSet   bool
 	deliveryLimit       int
-	afterFunc           func(time.Duration, func())
+	afterFunc           func(time.Duration, func()) func() bool
 	publishRetry        publishRetryConfig
 	closeClient         bool
 	headerNames         HeaderNames
@@ -84,8 +73,7 @@ type config struct {
 
 type publishRetryConfig struct {
 	maxAttempts int
-	backoff     PublishBackoff
-	sleep       func(context.Context, time.Duration) error
+	backoff     retry.Backoff
 }
 
 func defaultConfig() config {
@@ -94,13 +82,19 @@ func defaultConfig() config {
 		topicResolver:       defaultTopicResolver,
 		kindResolver:        defaultKindResolver(defaultHeaderNames()),
 		defaultKindResolver: true,
-		retryBackoff:        DefaultRetryBackoff,
-		commitTimeout:       10 * time.Second,
-		maxPollRecords:      DefaultMaxPollRecords,
-		deliveryLimit:       DefaultDeliveryLimit,
-		afterFunc:           func(d time.Duration, f func()) { time.AfterFunc(d, f) },
-		publishRetry:        publishRetryConfig{maxAttempts: 1, sleep: sleepContext},
-		headerNames:         defaultHeaderNames(),
+		observer:            observe.NopObserver(),
+		propagator:          observe.NopPropagator(),
+		retryBackoff: retry.Exponential(retry.ExponentialConfig{
+			Min:    time.Second,
+			Max:    time.Minute,
+			Jitter: retry.JitterFull,
+		}),
+		commitTimeout:  10 * time.Second,
+		maxPollRecords: DefaultMaxPollRecords,
+		deliveryLimit:  DefaultDeliveryLimit,
+		afterFunc:      func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
+		publishRetry:   publishRetryConfig{maxAttempts: 1},
+		headerNames:    defaultHeaderNames(),
 	}
 }
 
@@ -136,20 +130,6 @@ func defaultKindResolver(headers HeaderNames) KindResolver {
 	}
 }
 
-func sleepContext(ctx context.Context, delay time.Duration) error {
-	if delay <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
 // WithCodec replaces the protobuf codec for payloads, for the publisher and
 // the consumers. A nil codec is ignored.
 func WithCodec(codec Codec) Option {
@@ -181,9 +161,8 @@ func WithKindResolver(resolver KindResolver) Option {
 	}
 }
 
-// WithPayloadResolver sets the consumers' payload resolver, usually a
-// *message.PayloadRegistry. Both consumer constructors require it. A nil
-// resolver is ignored.
+// WithPayloadResolver sets the consumers' payload resolver, which both
+// consumer constructors require. A nil resolver is ignored.
 func WithPayloadResolver(resolver PayloadResolver) Option {
 	return func(cfg *config) {
 		if resolver != nil {
@@ -210,27 +189,35 @@ func WithErrorObserver(observer ErrorObserver) Option {
 	}
 }
 
-// Deprecated: use WithErrorObserver. Returned errors are ignored because
-// message-level failure flow is controlled by FailurePolicy.
-func WithErrorHandler(handler ErrorHandler) Option {
+// WithObserver sets the observe.Observer notified for publish, consume, and
+// recover operations. A nil observer is ignored. See "Tracing and metrics".
+func WithObserver(observer observe.Observer) Option {
 	return func(cfg *config) {
-		if handler != nil {
-			cfg.errorObserver = func(ctx context.Context, failure Error) {
-				_ = handler(ctx, failure)
-			}
+		if observer != nil {
+			cfg.observer = observer
+		}
+	}
+}
+
+// WithPropagator sets the observe.Propagator that carries trace metadata in
+// record headers, for the publisher and the consumers. A nil propagator is
+// ignored. See "Tracing and metrics".
+func WithPropagator(propagator observe.Propagator) Option {
+	return func(cfg *config) {
+		if propagator != nil {
+			cfg.propagator = propagator
 		}
 	}
 }
 
 // WithPublishRetry makes Publish try a failed produce up to maxAttempts times
-// in total, waiting backoff(attempt) between attempts or until ctx ends. A
-// maxAttempts of 1 or less keeps one attempt; a nil backoff retries at once.
-// It affects the publisher only.
-func WithPublishRetry(maxAttempts int, backoff PublishBackoff) Option {
+// in total, waiting backoff.Next(attempt) between attempts or until ctx ends,
+// for the publisher. A maxAttempts of 1 or less keeps one attempt; a nil
+// backoff uses retry.Exponential defaults (100ms..30s with full jitter). Pass
+// retry.Constant(retry.ConstantConfig{}) for no delay.
+func WithPublishRetry(maxAttempts int, backoff retry.Backoff) Option {
 	return func(cfg *config) {
-		if maxAttempts > 1 {
-			cfg.publishRetry.maxAttempts = maxAttempts
-		}
+		cfg.publishRetry.maxAttempts = max(maxAttempts, 1)
 		cfg.publishRetry.backoff = backoff
 	}
 }
@@ -242,8 +229,9 @@ func WithCloseClient(closeClient bool) Option {
 	}
 }
 
-// WithHeaderNames replaces the reserved metadata header names for the
-// publisher and the default kind resolver. A zero HeaderNames is ignored.
+// WithHeaderNames replaces the reserved metadata header names, for the
+// publisher, the consumers, and the default KindResolver. A zero HeaderNames
+// is ignored.
 func WithHeaderNames(headers HeaderNames) Option {
 	return func(cfg *config) {
 		if headers == (HeaderNames{}) {
@@ -256,23 +244,11 @@ func WithHeaderNames(headers HeaderNames) Option {
 	}
 }
 
-// DefaultRetryBackoff waits 1s after the first failed attempt and doubles the
-// delay for each further one, up to 1 minute.
-func DefaultRetryBackoff(attempt int) time.Duration {
-	const maxDelay = time.Minute
-	if attempt <= 1 {
-		return time.Second
-	}
-	if attempt > 7 {
-		return maxDelay
-	}
-	return min(time.Second<<(attempt-1), maxDelay)
-}
-
-// WithRetryBackoff sets the Consumer's delay before handling a record again
-// after FailureActionRetry, and before calling a failed Recoverer again. The
-// default is DefaultRetryBackoff. A nil backoff is ignored.
-func WithRetryBackoff(backoff RetryBackoff) Option {
+// WithRetryBackoff sets the Consumer's retry.Backoff delay before handling a
+// record again after FailureActionRetry, and before calling a failed Recoverer
+// again. The default is exponential backoff from 1s to 1m with full jitter. A
+// nil backoff is ignored.
+func WithRetryBackoff(backoff retry.Backoff) Option {
 	return func(cfg *config) {
 		if backoff != nil {
 			cfg.retryBackoff = backoff
@@ -281,25 +257,19 @@ func WithRetryBackoff(backoff RetryBackoff) Option {
 }
 
 // WithHandlerTimeout bounds how long the handlers of one record run, for both
-// consumers. At the timeout the handlers' ctx is cancelled and the record
+// consumers. At the timeout the handlers' ctx is canceled and the record
 // fails at StageHandle with an error matching ErrHandlerTimeout. 0 or less,
-// the default, sets no timeout. How to size it against kgo.RebalanceTimeout
-// and the share group's record lock is in Consumer offsets and rebalances,
-// and Share groups, in the package documentation.
+// the default, sets no timeout. See "Handlers", and for sizing it, "Consumer
+// offsets and rebalances" and "Share groups".
 func WithHandlerTimeout(timeout time.Duration) Option {
 	return func(cfg *config) {
 		cfg.handlerTimeout = timeout
 	}
 }
 
-// WithRecordContext sets fn to derive the ctx of each record's work, for both
-// consumers: the handlers' ctx, and the ctx of the FailurePolicy, the
-// ShareFailurePolicy, the Recoverer, the ErrorObserver, and the logs about the
-// record. fn receives Run's ctx and the record. Derive the result from ctx and
-// only add values, such as the trace context a kgo hook put on
-// record.Context, so Shutdown, a forced stop, and WithHandlerTimeout still
-// apply. A nil fn, or a nil result, keeps ctx. See Handlers in the package
-// documentation.
+// WithRecordContext sets fn to derive each record's ctx after WithPropagator,
+// for both consumers. A nil fn, or a nil result, keeps ctx. See "Tracing and
+// metrics".
 func WithRecordContext(fn func(ctx context.Context, record *kgo.Record) context.Context) Option {
 	return func(cfg *config) {
 		cfg.recordContext = fn
@@ -320,8 +290,8 @@ const DefaultMaxPollRecords = 500
 
 // WithMaxPollRecords limits the records of one batch, for both consumers. 0 or
 // less means no limit. The default is DefaultMaxPollRecords for the Consumer
-// and WithConcurrency for the ShareConsumer. See Consumer offsets and
-// rebalances, and Share groups, in the package documentation.
+// and WithConcurrency for the ShareConsumer. See "Consumer offsets and
+// rebalances" and "Share groups".
 func WithMaxPollRecords(n int) Option {
 	return func(cfg *config) {
 		cfg.maxPollRecords = max(n, 0)
@@ -330,9 +300,7 @@ func WithMaxPollRecords(n int) Option {
 }
 
 // WithConcurrency sets how many records the ShareConsumer handles at once. 0 or
-// less, the default, means runtime.GOMAXPROCS(0). The Consumer runs one
-// goroutine per partition instead; see Choosing a consumer in the package
-// documentation.
+// less, the default, means runtime.GOMAXPROCS(0). See "Choosing a consumer".
 func WithConcurrency(n int) Option {
 	return func(cfg *config) {
 		cfg.concurrency = n
@@ -344,8 +312,8 @@ const DefaultDeliveryLimit = 5
 
 // WithDeliveryLimit tells the ShareConsumer the share group's
 // share.delivery.count.limit, so that a release on the last allowed delivery
-// is reported with Error.Final set: the broker archives the record next. The
-// default is DefaultDeliveryLimit; 0 or less never marks a release final.
+// is reported with Error.Final set. The default is DefaultDeliveryLimit; 0 or
+// less never marks a release final.
 func WithDeliveryLimit(n int) Option {
 	return func(cfg *config) {
 		cfg.deliveryLimit = max(n, 0)
@@ -353,8 +321,7 @@ func WithDeliveryLimit(n int) Option {
 }
 
 // WithLogger sets the logger of both consumers. The default is slog.Default()
-// at construction; a nil logger keeps it. The levels and attributes the
-// consumers log are in Logging in the package documentation.
+// at construction; a nil logger keeps it. See "Logging".
 func WithLogger(logger *slog.Logger) Option {
 	return func(cfg *config) {
 		if logger != nil {

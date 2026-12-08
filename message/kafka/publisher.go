@@ -2,8 +2,14 @@ package kafka
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
+	"github.com/go-jimu/components/retry"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -18,14 +24,14 @@ type publisher struct {
 
 // NewPublisher returns a message.Publisher that produces to Kafka through
 // client, which may be the consumer's client. Runtime composition owns and
-// closes the client; the publisher has no Close. It honors WithCodec,
-// WithTopicResolver, WithHeaderNames, and WithPublishRetry.
+// closes the client; the publisher has no Close.
 //
-// Publish maps the message to a record and produces it synchronously,
-// returning after the broker acknowledges it under the client's acks setting.
-// It returns ErrNilClient for a nil client, ErrNilPayload or ErrNoTopic (or the
-// resolver's error) before producing, and otherwise the last franz-go produce
-// error. Publish is safe for concurrent use.
+// Publish maps the message to a record (see "Mapping") and produces it
+// synchronously, returning after the broker acknowledges it under the
+// client's acks setting. It returns ErrNilClient for a nil client,
+// ErrNilPayload or ErrNoTopic (or the resolver's error) before producing, and
+// otherwise the last franz-go produce error. Publish is safe for concurrent
+// use.
 func NewPublisher(client *kgo.Client, opts ...Option) message.Publisher {
 	cfg := defaultConfig()
 	for _, opt := range opts {
@@ -48,40 +54,105 @@ func newPublisher(client producerClient, cfg config) message.Publisher {
 	}
 }
 
-func (p *publisher) Publish(ctx context.Context, msg message.Message) error {
+func (p *publisher) Publish(ctx context.Context, msg message.Message) (err error) {
 	if p.client == nil {
 		return ErrNilClient
 	}
 
-	record, err := messageToRecord(msg, p.cfg)
-	if err != nil {
-		return err
+	startedAt := time.Now()
+	record, recErr := messageToRecord(msg, p.cfg)
+	topic := ""
+	if record != nil {
+		topic = record.Topic
 	}
+	obsCtx, end := observe.Start(ctx, p.cfg.observer, observe.Operation{
+		Component: observe.ComponentMessage,
+		Action:    actionPublish,
+		Role:      observe.RoleProducer,
+		Kind:      string(msg.Kind()),
+		Key:       msg.Key(),
+		ID:        msg.ID(),
+		Queue:     topic,
+	})
+	panicked := true
+	defer func() {
+		if panicked {
+			end(observe.Result{Outcome: observe.OutcomePanic, Duration: time.Since(startedAt), Final: true})
+			return
+		}
+		if err != nil {
+			end(observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: time.Since(startedAt), Final: true})
+			return
+		}
+		end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
+	}()
+
+	if recErr != nil {
+		panicked = false
+		return recErr
+	}
+	injectRecordHeaders(obsCtx, p.cfg, msg, record)
 
 	attempts := p.cfg.publishRetry.maxAttempts
-	if attempts <= 0 {
-		attempts = 1
+	if attempts <= 1 {
+		err = p.client.ProduceSync(obsCtx, record).FirstErr()
+	} else {
+		err = retry.Do(obsCtx, func(ctx context.Context) error {
+			return p.client.ProduceSync(ctx, cloneProduceRecord(record)).FirstErr()
+		},
+			retry.WithMaxAttempts(attempts),
+			retry.WithBackoff(p.cfg.publishRetry.backoff),
+			retry.WithIf(isRetriableProduceError),
+		)
 	}
-	var publishErr error
-	for attempt := 1; attempt <= attempts; attempt++ {
-		publishErr = p.client.ProduceSync(ctx, record).FirstErr()
-		if publishErr == nil {
-			return nil
-		}
-		if attempt == attempts {
-			break
-		}
-		if p.cfg.publishRetry.backoff != nil && p.cfg.publishRetry.sleep != nil {
-			if err := p.cfg.publishRetry.sleep(ctx, p.cfg.publishRetry.backoff(attempt)); err != nil {
-				return err
-			}
-		}
-	}
-	return publishErr
+	panicked = false
+	return err
 }
 
-// NewClient calls kgo.NewClient. The options a consuming client needs are in
-// Runtime composition in the package documentation.
+func cloneProduceRecord(src *kgo.Record) *kgo.Record {
+	return &kgo.Record{
+		Topic:     src.Topic,
+		Key:       src.Key,
+		Value:     src.Value,
+		Timestamp: src.Timestamp,
+		Headers:   slices.Clone(src.Headers),
+	}
+}
+
+func isRetriableProduceError(err error) bool {
+	if err == nil || errors.Is(err, kgo.ErrClientClosed) {
+		return false
+	}
+	if ke, ok := errors.AsType[*kerr.Error](err); ok {
+		return ke.Retriable
+	}
+	return true
+}
+
+func injectRecordHeaders(ctx context.Context, cfg config, msg message.Message, record *kgo.Record) {
+	if cfg.propagator == nil || cfg.propagator == observe.NopPropagator() {
+		return
+	}
+	carrier := observe.Carrier{}
+	observe.Inject(ctx, cfg.propagator, carrier)
+	if len(carrier) == 0 {
+		return
+	}
+	reserved := reservedHeaders(cfg)
+	existing := msg.Headers()
+	for k, v := range carrier {
+		if _, isReserved := reserved[k]; isReserved {
+			continue
+		}
+		if _, hasHeader := existing[k]; hasHeader {
+			continue
+		}
+		record.Headers = appendHeader(record.Headers, k, v)
+	}
+}
+
+// NewClient calls kgo.NewClient. See "Runtime composition" for the options a
+// consuming client needs.
 func NewClient(opts ...kgo.Opt) (*kgo.Client, error) {
 	return kgo.NewClient(opts...)
 }

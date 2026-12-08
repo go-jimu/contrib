@@ -4,11 +4,18 @@ use (
 	.
 	./config/apollo
 	./config/etcd
-	./config/nacos
 	./config/kubernetes
+	./config/nacos
+	./event/outbox/pgx
 	./event/outbox/xorm
+	./idempotency/pgx
+	./idempotency/xorm
+	./message/inbox/pgx
+	./message/inbox/xorm
 	./message/kafka
-	./taskqueue/asynq
+	./observe/otel
+	./task/asynq
+	./transaction/pgx
 	./transaction/xorm
 )
 

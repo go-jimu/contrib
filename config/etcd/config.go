@@ -10,7 +10,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
-// Option is etcd config option.
+// Option configures New.
 type Option func(o *options)
 
 type options struct {
@@ -19,21 +19,22 @@ type options struct {
 	prefix bool
 }
 
-// WithContext with registry context.
+// WithContext sets the context Load and the watch run on,
+// context.Background() by default.
 func WithContext(ctx context.Context) Option {
 	return func(o *options) {
 		o.ctx = ctx
 	}
 }
 
-// WithPath is config path
+// WithPath sets the key to load.
 func WithPath(p string) Option {
 	return func(o *options) {
 		o.path = p
 	}
 }
 
-// WithPrefix is config prefix
+// WithPrefix loads every key under the path when prefix is true.
 func WithPrefix(prefix bool) Option {
 	return func(o *options) {
 		o.prefix = prefix
@@ -45,7 +46,10 @@ type source struct {
 	options *options
 }
 
-func New(client *clientv3.Client, opts ...Option) (config.Source, error) {
+// NewSource returns the config.Source of the key WithPath names, or of every
+// key under it with WithPrefix; a value's format is its key's extension. It
+// returns an error when no path is set.
+func NewSource(client *clientv3.Client, opts ...Option) (config.Source, error) {
 	options := &options{
 		ctx:    context.Background(),
 		path:   "",
@@ -66,7 +70,6 @@ func New(client *clientv3.Client, opts ...Option) (config.Source, error) {
 	}, nil
 }
 
-// Load return the config values
 func (s *source) Load() ([]*config.KeyValue, error) {
 	var opts []clientv3.OpOption
 	if s.options.prefix {
@@ -89,7 +92,6 @@ func (s *source) Load() ([]*config.KeyValue, error) {
 	return kvs, nil
 }
 
-// Watch return the watcher
 func (s *source) Watch() (config.Watcher, error) {
 	return newWatcher(s), nil
 }

@@ -9,13 +9,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/event"
-	"github.com/go-jimu/components/ddd/event/outbox"
-	"github.com/go-jimu/components/ddd/event/outbox/outboxtest"
+	"github.com/go-jimu/components/event"
+	"github.com/go-jimu/components/event/outbox"
+	"github.com/go-jimu/components/event/outbox/outboxtest"
+	"github.com/go-jimu/components/retry"
 	"github.com/go-jimu/components/transaction"
 	outboxxorm "github.com/go-jimu/contrib/event/outbox/xorm"
 	jimuxorm "github.com/go-jimu/contrib/transaction/xorm"
@@ -332,7 +334,8 @@ func TestIntegrationHandlerWritesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ob, err := outbox.New(store, registry, outbox.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-		outbox.WithPollInterval(10*time.Millisecond), outbox.WithBackoff(time.Millisecond, time.Millisecond))
+		outbox.WithPollInterval(10*time.Millisecond),
+		outbox.WithBackoff(retry.Constant(retry.ConstantConfig{Delay: time.Millisecond, Jitter: retry.JitterNone})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,5 +388,118 @@ func TestIntegrationHandlerWritesOnce(t *testing.T) {
 	defer handler.mu.Unlock()
 	if handler.attempts["o-1"] != 2 || handler.attempts["o-2"] != 2 {
 		t.Fatalf("attempts %v, want two per order: one rolled back, one committed", handler.attempts)
+	}
+}
+
+func TestIntegrationBinaryCollationAndLargeErrorTruncation(t *testing.T) {
+	store, db, _ := newStore(t)
+	now := time.Now().Truncate(time.Millisecond)
+
+	err := db.Manager().Within(t.Context(), func(txCtx context.Context) error {
+		return store.Insert(txCtx, []outbox.Record{
+			{
+				ID: "rec-upper", Handler: "OrderProjector",
+				Events: []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte(`{}`)}},
+				Status: outbox.StatusPending, CreatedAt: now, UpdatedAt: now, NextAttemptAt: now,
+			},
+			{
+				ID: "rec-lower", Handler: "orderprojector",
+				Events: []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte(`{}`)}},
+				Status: outbox.StatusPending, CreatedAt: now, UpdatedAt: now, NextAttemptAt: now,
+			},
+		})
+	})
+	if err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+
+	// Claiming only "OrderProjector" must not claim "orderprojector".
+	claimed, err := store.Claim(t.Context(), outbox.ClaimRequest{
+		Handlers: []string{"OrderProjector"}, Owner: "relay-A", Limit: 10,
+		Now: now, LeaseUntil: now.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].ID != "rec-upper" {
+		t.Fatalf("Claim returned %+v, want only rec-upper", claimed)
+	}
+
+	// Calling Advance twice back-to-back with same progress must never falsely return ErrLeaseLost.
+	lease := outbox.Lease{RecordID: claimed[0].ID, Owner: "relay-A", Attempt: claimed[0].Attempts}
+	if err := store.Advance(t.Context(), lease, 1); err != nil {
+		t.Fatalf("first Advance: %v", err)
+	}
+	if err := store.Advance(t.Context(), lease, 1); err != nil {
+		t.Fatalf("second same-progress Advance: %v", err)
+	}
+
+	// Oversized cause (> 64 KiB) must succeed without MySQL 1406.
+	hugeCause := strings.Repeat("错", 30000) // 90,000 bytes UTF-8
+	if err := store.Fail(t.Context(), lease, hugeCause); err != nil {
+		t.Fatalf("Fail with huge cause: %v", err)
+	}
+	failed, err := store.Failed(t.Context(), 10)
+	if err != nil || len(failed) != 1 {
+		t.Fatalf("Failed = (%d, %v), want 1 record", len(failed), err)
+	}
+	if len(failed[0].LastError) > 65535 {
+		t.Fatalf("LastError length = %d, want <= 65535", len(failed[0].LastError))
+	}
+}
+
+// TestIntegrationKeysAreExactAndBounded covers record IDs, handlers, and
+// lease owners at and past the character lengths of their columns: MySQL
+// cuts excess trailing spaces even in strict mode, which would store one
+// value as another.
+func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
+	store, db, _ := newStore(t)
+	now := time.Now()
+	id, handler := strings.Repeat("i", 64), strings.Repeat("h", 191)
+	record := func(id, handler string) outbox.Record {
+		return outbox.Record{
+			ID: id, Handler: handler, Status: outbox.StatusPending,
+			Events:    []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte("{}")}},
+			CreatedAt: now, UpdatedAt: now, NextAttemptAt: now,
+		}
+	}
+	insert := func(r outbox.Record) error {
+		return db.Manager().Within(t.Context(), func(ctx context.Context) error {
+			return store.Insert(ctx, []outbox.Record{r})
+		})
+	}
+	if err := insert(record(id, handler)); err != nil {
+		t.Fatalf("Insert(ID of 64 and handler of 191 characters) = %v, want nil", err)
+	}
+	for name, r := range map[string]outbox.Record{
+		"ID with a space":      record(strings.Repeat("j", 64)+" ", "a"),
+		"ID of 65 characters":  record(strings.Repeat("j", 65), "a"),
+		"handler with a space": record("r-2", handler+" "),
+		"ID not valid UTF-8":   record("r-\xff", "a"),
+		"lease owner with a space": func() outbox.Record {
+			r := record("r-3", "a")
+			r.LeaseOwner = handler + " "
+			return r
+		}(),
+	} {
+		if err := insert(r); !errors.Is(err, outboxxorm.ErrInvalidKey) {
+			t.Fatalf("Insert(%s) = %v, want ErrInvalidKey", name, err)
+		}
+	}
+	claim := func(owner string) ([]outbox.Record, error) {
+		return store.Claim(t.Context(), outbox.ClaimRequest{
+			Owner: owner, Handlers: []string{handler}, Now: now.Add(time.Second),
+			LeaseUntil: now.Add(time.Minute), Limit: 10,
+		})
+	}
+	if got, err := claim(handler + " "); !errors.Is(err, outboxxorm.ErrInvalidKey) {
+		t.Fatalf("Claim(owner with a space) = (%d records, %v), want ErrInvalidKey", len(got), err)
+	}
+	got, err := claim(handler)
+	if err != nil || len(got) != 1 || got[0].ID != id || got[0].LeaseOwner != handler {
+		t.Fatalf("Claim(owner of 191 characters) = (%v, %v), want the record leased to that owner", got, err)
+	}
+	if err := store.Complete(t.Context(), outbox.LeaseOf(got[0])); err != nil {
+		t.Fatalf("Complete(lease of owner of 191 characters) = %v", err)
 	}
 }

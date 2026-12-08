@@ -500,3 +500,32 @@ func TestIntegrationKilledConnectionIsOutcomeUnknown(t *testing.T) {
 		t.Fatalf("count = %d, want 0", n)
 	}
 }
+
+// TestIntegrationCancelledContextBeforeCommit covers the ctx of Within ending
+// after fn's statements and before COMMIT: the DB rolls back instead.
+func TestIntegrationCancelledContextBeforeCommit(t *testing.T) {
+	db, engine := newDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	afterCommit := false
+	err := db.Manager().Within(ctx, func(ctx context.Context) error {
+		if err := insert(ctx, db, "cancelled", 1); err != nil {
+			return err
+		}
+		if err := transaction.AfterCommit(ctx, func(context.Context) { afterCommit = true }); err != nil {
+			return err
+		}
+		return transaction.BeforeCommit(ctx, func(context.Context) error {
+			cancel()
+			return nil
+		})
+	})
+	if !errors.Is(err, context.Canceled) || errors.Is(err, transaction.ErrOutcomeUnknown) {
+		t.Fatalf("Within() error = %v, want context.Canceled, not ErrOutcomeUnknown: COMMIT was never sent", err)
+	}
+	if afterCommit {
+		t.Fatal("AfterCommit hook ran after the transaction rolled back")
+	}
+	if n := count(t, engine, "cancelled"); n != 0 {
+		t.Fatalf("count = %d, want 0", n)
+	}
+}

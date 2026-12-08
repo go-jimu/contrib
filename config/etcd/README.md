@@ -19,7 +19,7 @@ if err != nil {
 }
 defer client.Close()
 
-source, err := etcd.New(
+source, err := etcd.NewSource(
 	client,
 	etcd.WithPath("/config/app.yaml"),
 )

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-jimu/components/sloghelper"
+	"github.com/go-jimu/components/logging"
+	"github.com/go-jimu/components/observe"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// recordAttrs locate a record: kafka_topic, kafka_partition, kafka_offset.
 func recordAttrs(record *kgo.Record) []slog.Attr {
 	if record == nil {
 		return nil
@@ -24,38 +24,36 @@ func recordAttrs(record *kgo.Record) []slog.Attr {
 	}
 }
 
-// failureAttrs describe a message-level failure: where the record is, which
-// message it holds once decoded, and the failure itself.
 func failureAttrs(failure Error) []slog.Attr {
 	attrs := recordAttrs(failure.Record)
 	if failure.Message.Kind() != "" {
 		attrs = append(attrs,
-			slog.String("message_kind", string(failure.Message.Kind())),
-			slog.String("message_id", failure.Message.ID()),
+			slog.String(observe.AttrMessageKind, string(failure.Message.Kind())),
+			slog.String(observe.AttrMessageID, failure.Message.ID()),
 		)
 	}
 	return append(attrs,
 		slog.String("stage", string(failure.Stage)),
-		slog.Int("attempt", failure.Attempt),
-		slog.Bool("final", failure.Final),
-		sloghelper.Error(failure.Err),
+		slog.Int(observe.AttrAttempt, failure.Attempt),
+		slog.Bool(observe.AttrFinal, failure.Final),
+		logging.Error(failure.Err),
 	)
 }
 
 func millis(d time.Duration) slog.Attr {
-	return slog.Int64("elapsed_ms", d.Milliseconds())
+	return slog.Int64(observe.AttrElapsedMS, d.Milliseconds())
 }
 
 func durationMillis(key string, d time.Duration) slog.Attr {
 	return slog.Int64(key, d.Milliseconds())
 }
 
-// KgoLogger adapts logger to kgo.Logger, for kgo.WithLogger, so that the
-// franz-go client's own logs (group joins, partition assignments, broker
-// connections) reach the same place as the consumers'. Each record's source
-// is the franz-go function that logged it. level is the most verbose
-// franz-go level to log; kgo.LogLevelInfo suits production, since
-// kgo.LogLevelDebug logs every request. A nil logger means slog.Default().
+// KgoLogger adapts logger to kgo.Logger, for kgo.WithLogger, so the franz-go
+// client's own logs (group joins, partition assignments, broker connections)
+// reach the consumers' logger. Each record's source is the franz-go function
+// that logged it. level is the most verbose franz-go level to log;
+// kgo.LogLevelInfo suits production, since kgo.LogLevelDebug logs every
+// request. A nil logger means slog.Default().
 func KgoLogger(logger *slog.Logger, level kgo.LogLevel) kgo.Logger {
 	if logger == nil {
 		logger = slog.Default()
@@ -100,8 +98,7 @@ func (l kgoLogger) Log(level kgo.LogLevel, msg string, keyvals ...any) {
 }
 
 // callerPC returns the program counter of the nearest caller whose function
-// matches no prefix in skip, for a record's source; 0, no source, when the
-// stack holds no such caller.
+// matches no prefix in skip, or 0, no source, when there is none.
 func callerPC(skip []string) uintptr {
 	var pcs [32]uintptr
 	n := runtime.Callers(2, pcs[:]) // skip runtime.Callers and callerPC

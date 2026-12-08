@@ -4,30 +4,27 @@ import (
 	"context"
 	"errors"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 )
 
 // FailureAction is a FailurePolicy decision for one failed record.
 type FailureAction int
 
 const (
-	// FailureActionDrop gives up on the record: the consumer calls the
-	// Recoverer, when one is set, then commits the offset and moves on.
+	// FailureActionDrop gives up on the record and commits its offset. See
+	// "Recoverer".
 	FailureActionDrop FailureAction = iota
 	// FailureActionRetry handles the record again in place after the
-	// WithRetryBackoff delay; see Consumer failures in the package
-	// documentation.
+	// WithRetryBackoff delay. See "Consumer failures".
 	FailureActionRetry
 	// FailureActionStop leaves the record uncommitted and makes Run return an
 	// error matching ErrStopped and the failure's Err.
 	FailureActionStop
 )
 
-// FailurePolicy decides each message-level Consumer failure (StageDecode,
-// StageUnhandled, or StageHandle), unless the stop is forced. Error.Attempt
-// counts the failed attempts at the record, this one included. An unknown
-// FailureAction counts as FailureActionDrop. See Consumer failures, Shutdown,
-// and the concurrency contract in Handlers, in the package documentation.
+// FailurePolicy decides each message-level Consumer failure. An unknown
+// FailureAction counts as FailureActionDrop. See "Consumer failures",
+// "Handlers", and "Shutdown".
 type FailurePolicy interface {
 	Decide(context.Context, Error) FailureAction
 }
@@ -40,9 +37,7 @@ func (f FailurePolicyFunc) Decide(ctx context.Context, failure Error) FailureAct
 	return f(ctx, failure)
 }
 
-// DropAndCommitPolicy drops every message-level failure: the Recoverer, when
-// set, gets the record, then the offset is committed. Without a Recoverer the
-// failed message is lost.
+// DropAndCommitPolicy drops every message-level failure. See "Recoverer".
 func DropAndCommitPolicy() FailurePolicy {
 	return FailurePolicyFunc(func(context.Context, Error) FailureAction {
 		return FailureActionDrop
@@ -54,10 +49,8 @@ type RetryConfig struct {
 	// MaxAttempts is the number of attempts at a record, counting the first;
 	// 0 or less means 3.
 	MaxAttempts int
-	// Retryable reports whether a failure may be retried. nil means
-	// DefaultRetryable. A custom Retryable should turn down an error matching
-	// message.ErrPermanent, as handlers rely on; calling DefaultRetryable
-	// first keeps that.
+	// Retryable reports whether a failure may be retried; nil means
+	// DefaultRetryable. See "Handlers" for the errors it turns down.
 	Retryable func(Error) bool
 	// OnExhausted is the action for a failure that is not retryable or has
 	// used MaxAttempts: FailureActionDrop (the zero value) or
@@ -65,9 +58,8 @@ type RetryConfig struct {
 	OnExhausted FailureAction
 }
 
-// DefaultRetryable accepts StageHandle failures, a handler timeout
-// (ErrHandlerTimeout) and a recovered panic (ErrHandlerPanic) included, unless
-// the error matches ErrNonRetryable or the provider-neutral
+// DefaultRetryable accepts StageHandle failures, ErrHandlerTimeout and
+// ErrHandlerPanic included, unless the error matches ErrNonRetryable or
 // message.ErrPermanent. It turns down decode and unhandled failures, which
 // the same bytes and handlers repeat.
 func DefaultRetryable(failure Error) bool {

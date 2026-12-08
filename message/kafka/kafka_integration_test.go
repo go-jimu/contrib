@@ -16,8 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
 	testdata "github.com/go-jimu/components/encoding/testdata"
+	"github.com/go-jimu/components/lifecycle"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/retry"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
@@ -47,7 +49,7 @@ func (h integrationHandler) Handle(ctx context.Context, msg message.Message) err
 	return h.handle(ctx, msg)
 }
 
-func startIntegrationRun(t *testing.T, consumer message.Runner) *integrationRun {
+func startIntegrationRun(t *testing.T, consumer lifecycle.Runner) *integrationRun {
 	t.Helper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -301,7 +303,7 @@ func TestIntegrationRebalanceDuringHandling(t *testing.T) {
 			// Small batches, so the rebalance is not held until member a
 			// has handled everything.
 			WithMaxPollRecords(8),
-			WithRetryBackoff(func(int) time.Duration { return 200 * time.Millisecond }),
+			WithRetryBackoff(retry.Constant(retry.ConstantConfig{Delay: 200 * time.Millisecond, Jitter: retry.JitterNone})),
 		)
 		if err != nil {
 			t.Fatalf("new consumer %s: %v", name, err)
@@ -405,7 +407,7 @@ func TestIntegrationRetryInPlaceKeepsOrderAndBackoff(t *testing.T) {
 	client := newIntegrationClient(t, brokers, group, topic)
 	consumer, err := NewConsumer(client, RetryPolicy(RetryConfig{}),
 		WithPayloadResolverFunc(integrationPayloadResolver),
-		WithRetryBackoff(func(int) time.Duration { return backoff }),
+		WithRetryBackoff(retry.Constant(retry.ConstantConfig{Delay: backoff, Jitter: retry.JitterNone})),
 	)
 	if err != nil {
 		t.Fatalf("new consumer: %v", err)

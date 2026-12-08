@@ -7,9 +7,10 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/go-jimu/components/ddd/event"
-	"github.com/go-jimu/components/ddd/event/outbox"
+	"github.com/go-jimu/components/event"
+	"github.com/go-jimu/components/event/outbox"
 	jimuxorm "github.com/go-jimu/contrib/transaction/xorm"
 	xormio "xorm.io/xorm"
 )
@@ -21,10 +22,20 @@ const DefaultTable = "outbox_records"
 // holds locks briefly.
 const purgeBatch = 1000
 
-var tableName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+// maxLastErrorBytes caps the last_error column. See "Table".
+const maxLastErrorBytes = 65535
 
-// Store is an outbox.Store in a MySQL table of db; see the package
-// documentation. Its methods are safe for concurrent use.
+// Character lengths of the id column and of the handler and lease_owner
+// columns.
+const (
+	idLength  = 64
+	keyLength = 191
+)
+
+var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+
+// Store is an outbox.Store in a MySQL table of db. Its methods are safe for
+// concurrent use.
 type Store struct {
 	db    *jimuxorm.DB
 	table string
@@ -71,15 +82,16 @@ func (s *Store) Schema() string {
   lease_owner     VARCHAR(191) NOT NULL,
   lease_until     BIGINT       NOT NULL,
   next_attempt_at BIGINT       NOT NULL,
-  last_error      TEXT         NOT NULL,
+  last_error      MEDIUMTEXT   NOT NULL,
   trace           TEXT         NOT NULL,
   created_at      BIGINT       NOT NULL,
   updated_at      BIGINT       NOT NULL,
   PRIMARY KEY (id),
-  KEY idx_due (status, handler, next_attempt_at),
+  KEY idx_due (status, handler, next_attempt_at, lease_until, created_at),
+  KEY idx_counts (status, handler, created_at),
   KEY idx_created (status, created_at),
   KEY idx_updated (status, updated_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`, s.table)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`, s.table)
 }
 
 // CreateTable creates the Store's table when it does not exist.
@@ -114,19 +126,27 @@ type storedEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// Insert implements outbox.Store: it writes through db.TxSession, so it
-// returns transaction.ErrNoTransaction outside a transaction.
+// Insert implements outbox.Store. See "Transactions".
 func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
-	if len(records) == 0 {
-		return nil
-	}
 	session, err := s.db.TxSession(ctx)
 	if err != nil {
 		return err
 	}
+	if len(records) == 0 {
+		return nil
+	}
 	placeholders := make([]string, len(records))
 	args := []any{}
 	for i, r := range records {
+		if err := checkKey("record ID", r.ID, idLength); err != nil {
+			return err
+		}
+		if err := checkKey("handler", r.Handler, keyLength); err != nil {
+			return err
+		}
+		if err := checkKey("lease owner", r.LeaseOwner, keyLength); err != nil {
+			return err
+		}
 		stored, err := toRow(r)
 		if err != nil {
 			return err
@@ -145,6 +165,9 @@ func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 func (s *Store) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Record, error) {
 	if len(req.Handlers) == 0 || req.Limit <= 0 {
 		return nil, nil
+	}
+	if err := checkKey("lease owner", req.Owner, keyLength); err != nil {
+		return nil, err
 	}
 	var claimed []outbox.Record
 	err := s.db.Manager().Within(ctx, func(ctx context.Context) error {
@@ -177,9 +200,7 @@ func (s *Store) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Re
 	return claimed, nil
 }
 
-// Advance implements outbox.Store: on db.Session, it joins the transaction
-// ctx is in, where its row lock holds the record until that transaction
-// ends, and returns transaction.ErrForeignTransaction in another DB's.
+// Advance implements outbox.Store. See "Transactions".
 func (s *Store) Advance(ctx context.Context, lease outbox.Lease, progress int) error {
 	return s.fenced(ctx, lease, "progress = GREATEST(progress, ?)", progress)
 }
@@ -192,13 +213,13 @@ func (s *Store) Complete(ctx context.Context, lease outbox.Lease) error {
 // Retry implements outbox.Store.
 func (s *Store) Retry(ctx context.Context, lease outbox.Lease, nextAttemptAt time.Time, cause string) error {
 	return s.fenced(ctx, lease, "next_attempt_at = ?, last_error = ?, lease_owner = '', lease_until = 0",
-		micros(nextAttemptAt), cause)
+		micros(nextAttemptAt), truncateUTF8(cause, maxLastErrorBytes))
 }
 
 // Fail implements outbox.Store.
 func (s *Store) Fail(ctx context.Context, lease outbox.Lease, cause string) error {
 	return s.fenced(ctx, lease, "status = ?, last_error = ?, lease_owner = '', lease_until = 0",
-		int(outbox.StatusFailed), cause)
+		int(outbox.StatusFailed), truncateUTF8(cause, maxLastErrorBytes))
 }
 
 // RetryFailed implements outbox.Store.
@@ -207,10 +228,11 @@ func (s *Store) RetryFailed(ctx context.Context, handlers []string, at time.Time
 		return 0, nil
 	}
 	placeholders, handlerArgs := in(handlers)
-	return s.affected(ctx, fmt.Sprintf(
+	n, err := s.affected(ctx, fmt.Sprintf(
 		"UPDATE `%s` SET status = ?, next_attempt_at = ?, updated_at = ? WHERE status = ? AND handler IN (%s)",
 		s.table, placeholders),
 		append([]any{int(outbox.StatusPending), micros(at), now(), int(outbox.StatusFailed)}, handlerArgs...)...)
+	return int(n), err
 }
 
 // Skip implements outbox.Store.
@@ -230,8 +252,8 @@ func (s *Store) Skip(ctx context.Context, id string, index int) error {
 }
 
 // Purge implements outbox.Store, deleting in batches.
-func (s *Store) Purge(ctx context.Context, before time.Time) (int, error) {
-	total := 0
+func (s *Store) Purge(ctx context.Context, before time.Time) (int64, error) {
+	var total int64
 	for {
 		n, err := s.affected(ctx, fmt.Sprintf("DELETE FROM `%s` WHERE status = ? AND updated_at < ? LIMIT %d", s.table, purgeBatch),
 			int(outbox.StatusDone), micros(before))
@@ -269,6 +291,9 @@ func (s *Store) Counts(ctx context.Context) ([]outbox.Count, error) {
 
 // Failed implements outbox.Store.
 func (s *Store) Failed(ctx context.Context, limit int) ([]outbox.Record, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	session, err := s.db.Session(ctx)
 	if err != nil {
 		return nil, err
@@ -277,10 +302,10 @@ func (s *Store) Failed(ctx context.Context, limit int) ([]outbox.Record, error) 
 }
 
 // fenced applies set to the record while lease holds, and returns
-// outbox.ErrLeaseLost otherwise. updated_at changes on every update, so
-// MySQL reports the row as affected whenever the lease matched.
+// outbox.ErrLeaseLost otherwise. GREATEST(updated_at + 1, ?) always changes
+// the row, since MySQL counts only changed rows as affected.
 func (s *Store) fenced(ctx context.Context, lease outbox.Lease, set string, args ...any) error {
-	query := fmt.Sprintf("UPDATE `%s` SET %s, updated_at = ? WHERE id = ? AND status = ? AND lease_owner = ? AND attempts = ?",
+	query := fmt.Sprintf("UPDATE `%s` SET %s, updated_at = GREATEST(updated_at + 1, ?) WHERE id = ? AND status = ? AND lease_owner = ? AND attempts = ?",
 		s.table, set)
 	args = append(args, now(), lease.RecordID, int(outbox.StatusPending), lease.Owner, lease.Attempt)
 	n, err := s.affected(ctx, query, args...)
@@ -295,7 +320,7 @@ func (s *Store) fenced(ctx context.Context, lease outbox.Lease, set string, args
 
 // affected runs one statement on db.Session, joining ctx's transaction when
 // there is one, and returns the rows it affected.
-func (s *Store) affected(ctx context.Context, query string, args ...any) (int, error) {
+func (s *Store) affected(ctx context.Context, query string, args ...any) (int64, error) {
 	session, err := s.db.Session(ctx)
 	if err != nil {
 		return 0, err
@@ -304,8 +329,7 @@ func (s *Store) affected(ctx context.Context, query string, args ...any) (int, e
 	if err != nil {
 		return 0, err
 	}
-	n, err := result.RowsAffected()
-	return int(n), err
+	return result.RowsAffected()
 }
 
 func (s *Store) exec(ctx context.Context, query string) error {
@@ -387,6 +411,17 @@ func in[T any](values []T) (string, []any) {
 	return strings.TrimSuffix(strings.Repeat("?, ", len(values)), ", "), args
 }
 
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func now() int64 { return micros(time.Now()) }
 
 // micros stores t as Unix microseconds, the zero time as 0.
@@ -402,4 +437,16 @@ func fromMicros(us int64) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMicro(us)
+}
+
+// checkKey returns ErrInvalidKey when value is not valid UTF-8 or has more
+// characters, as MySQL counts them, than limit. See "Table".
+func checkKey(column, value string, limit int) error {
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidKey, column)
+	}
+	if n := utf8.RuneCountInString(value); n > limit {
+		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrInvalidKey, column, n, limit)
+	}
+	return nil
 }

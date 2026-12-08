@@ -5,8 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
 	testdata "github.com/go-jimu/components/encoding/testdata"
+	"github.com/go-jimu/components/message"
+	"github.com/go-jimu/components/observe"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 )
@@ -52,6 +53,8 @@ func TestOptionsNilValuesPreserveDefaults(t *testing.T) {
 		WithKindResolver(nil),
 		WithPayloadResolver(nil),
 		WithErrorObserver(nil),
+		WithObserver(nil),
+		WithPropagator(nil),
 		WithRecoverer(nil),
 		WithRetryBackoff(nil),
 	} {
@@ -95,8 +98,17 @@ func TestOptionsNilValuesPreserveDefaults(t *testing.T) {
 	if cfg.recoverer != nil {
 		t.Fatal("nil recoverer option set a recoverer")
 	}
-	if cfg.retryBackoff == nil || cfg.retryBackoff(1) != time.Second {
-		t.Fatal("nil retry backoff option overwrote DefaultRetryBackoff")
+	if cfg.retryBackoff == nil {
+		t.Fatal("nil retry backoff option overwrote default retry backoff")
+	}
+	if d := cfg.retryBackoff.Next(1); d < 0 || d > time.Second {
+		t.Fatalf("default retryBackoff.Next(1) = %v, want in [0, 1s]", d)
+	}
+	if cfg.observer != observe.NopObserver() {
+		t.Fatal("nil observer option overwrote default observer")
+	}
+	if cfg.propagator != observe.NopPropagator() {
+		t.Fatal("nil propagator option overwrote default propagator")
 	}
 	if cfg.handlerTimeout != 0 {
 		t.Fatalf("handler timeout default = %v, want 0 (disabled)", cfg.handlerTimeout)

@@ -8,7 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/lifecycle"
+	"github.com/go-jimu/components/message"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -47,6 +48,90 @@ func gracefulShareHarness(t *testing.T, policy ShareFailurePolicy, opts ...Optio
 	h.client.cancel = func() {}
 	h.client.polled = make(chan context.Context, 1)
 	return h
+}
+
+// forceStop calls Shutdown with an ended ctx, which forces the stop at once:
+// it cancels the handlers' ctx without waiting for Run.
+func forceStop(t *testing.T, r lifecycle.Runner) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.Shutdown(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Shutdown on an ended ctx = %v, want context.Canceled", err)
+	}
+}
+
+// Intent: ending Run's ctx drains like a Shutdown without a deadline: the
+// running handler finishes on a live ctx, its record is committed, and the
+// partition stops before its next record.
+func TestConsumerRunCtxEndDrainsGracefully(t *testing.T) {
+	h := newHarness(t, DropAndCommitPolicy(), WithHandlerTimeout(time.Minute))
+	cfg := h.consumer.cfg
+	h.queue(fetchOf(testRecord(t, cfg, 0, 0), testRecord(t, cfg, 0, 1)))
+	var handled []string
+	var handlerErr error
+	h.subscribe(func(ctx context.Context, msg message.Message) error {
+		handled = append(handled, msg.ID())
+		h.cancel()
+		select {
+		case <-ctx.Done():
+			handlerErr = ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+		return handlerErr
+	})
+
+	if err := h.run(); err != nil {
+		t.Fatalf("Run error = %v, want nil", err)
+	}
+	if handlerErr != nil {
+		t.Fatalf("handler ctx ended when Run's ctx did: %v", handlerErr)
+	}
+	if want := []string{"p0-o0"}; !reflect.DeepEqual(handled, want) {
+		t.Fatalf("handled = %v, want %v", handled, want)
+	}
+	if want := [][]string{{"0@0"}}; !reflect.DeepEqual(h.client.committedOffsets(), want) {
+		t.Fatalf("commits = %v, want %v", h.client.committedOffsets(), want)
+	}
+	if len(h.client.setOffsets) != 1 || h.client.setOffsets[0][testTopic][0].Offset != 1 {
+		t.Fatalf("SetOffsets = %v, want rewind to offset 1", h.client.setOffsets)
+	}
+}
+
+// Intent: ending Run's ctx drains the ShareConsumer like Shutdown: the
+// running handler finishes on a live ctx and its record is accepted, while
+// the record not started is released.
+func TestShareConsumerRunCtxEndDrainsGracefully(t *testing.T) {
+	h := newShareHarness(t, ReleaseOrRejectPolicy(), WithConcurrency(1))
+	cfg := h.consumer.cfg
+	h.client.fetches = []kgo.Fetches{fetchOf(testRecord(t, cfg, 0, 0), testRecord(t, cfg, 0, 1))}
+	var handlerErr error
+	h.subscribe(func(ctx context.Context, msg message.Message) error {
+		if msg.ID() != "p0-o0" {
+			t.Errorf("%s was handled after the stop", msg.ID())
+			return nil
+		}
+		h.cancel()
+		select {
+		case <-ctx.Done():
+			handlerErr = ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+		return handlerErr
+	})
+
+	if err := h.run(); err != nil {
+		t.Fatalf("Run error = %v, want nil", err)
+	}
+	if handlerErr != nil {
+		t.Fatalf("handler ctx ended when Run's ctx did: %v", handlerErr)
+	}
+	want := map[string]kgo.AckStatus{"p0-o0": kgo.AckAccept, "p0-o1": kgo.AckRelease}
+	for id, status := range want {
+		if got, ok := h.acks.get(id); !ok || got != status {
+			t.Fatalf("%s ack = %v (set %v), want %v", id, got, ok, status)
+		}
+	}
 }
 
 // Intent (#16): a graceful Shutdown does not cancel a running handler: the

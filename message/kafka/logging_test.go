@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jimu/components/ddd/message"
+	"github.com/go-jimu/components/message"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -124,6 +124,7 @@ func TestConsumerLogsRetry(t *testing.T) {
 	logs := newLogRecorder()
 	h := newHarness(t, RetryPolicy(RetryConfig{}), WithLogger(slog.New(logs)))
 	h.queue(fetchOf(testRecord(t, h.consumer.cfg, 1, 4)))
+	h.client.pollHooks[2] = func() { h.resumes.fire(t, 0) }
 	h.subscribe(func(context.Context, message.Message) error { return errors.New("database unavailable") })
 
 	if err := h.run(); err != nil {
@@ -138,7 +139,6 @@ func TestConsumerLogsRetry(t *testing.T) {
 	logs.one(t, slog.LevelDebug, "kafka partition paused", map[string]string{
 		"kafka_topic": testTopic, "kafka_partition": "1", "kafka_offset": "4", "backoff_ms": "100",
 	})
-	h.resumes.fire(t, 0)
 	logs.one(t, slog.LevelDebug, "kafka partition resumed", map[string]string{"kafka_topic": testTopic, "kafka_partition": "1"})
 }
 
