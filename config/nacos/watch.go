@@ -9,7 +9,7 @@ import (
 	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 )
 
-type Watcher struct {
+type watcher struct {
 	dataID             string
 	group              string
 	content            chan string
@@ -21,9 +21,9 @@ type Watcher struct {
 
 type cancelListenConfigFunc func(params vo.ConfigParam) (err error)
 
-func newWatcher(ctx context.Context, dataID string, group string, cancelListenConfig cancelListenConfigFunc) *Watcher {
+func newWatcher(ctx context.Context, dataID string, group string, cancelListenConfig cancelListenConfigFunc) *watcher {
 	ctx, cancel := context.WithCancel(ctx)
-	w := &Watcher{
+	w := &watcher{
 		dataID:             dataID,
 		group:              group,
 		cancelListenConfig: cancelListenConfig,
@@ -34,7 +34,7 @@ func newWatcher(ctx context.Context, dataID string, group string, cancelListenCo
 	return w
 }
 
-func (w *Watcher) Next() ([]*config.KeyValue, error) {
+func (w *watcher) Next() ([]*config.KeyValue, error) {
 	select {
 	case <-w.ctx.Done():
 		return nil, w.ctx.Err()
@@ -50,7 +50,7 @@ func (w *Watcher) Next() ([]*config.KeyValue, error) {
 	}
 }
 
-func (w *Watcher) Close() error {
+func (w *watcher) Close() error {
 	err := w.cancelListenConfig(vo.ConfigParam{
 		DataId: w.dataID,
 		Group:  w.group,
@@ -59,6 +59,6 @@ func (w *Watcher) Close() error {
 	return err
 }
 
-func (w *Watcher) Stop() error {
+func (w *watcher) Stop() error {
 	return w.Close()
 }

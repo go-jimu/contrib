@@ -12,9 +12,9 @@ go get github.com/go-jimu/contrib/config/kubernetes@latest
 
 ```go
 source := kubernetes.NewSource(
-	kubernetes.Namespace("default"),
-	kubernetes.LabelSelector("app=billing"),
-	kubernetes.KubeConfig("/path/to/kubeconfig"),
+	kubernetes.WithNamespace("default"),
+	kubernetes.WithLabelSelector("app=billing"),
+	kubernetes.WithKubeConfig("/path/to/kubeconfig"),
 )
 
 kvs, err := source.Load()
@@ -24,7 +24,7 @@ if err != nil {
 _ = kvs
 ```
 
-Omit `kubernetes.KubeConfig` when the process runs inside a Kubernetes cluster and should use in-cluster credentials.
+Omit `kubernetes.WithKubeConfig` when the process runs inside a Kubernetes cluster and should use in-cluster credentials.
 
 ## Watching
 

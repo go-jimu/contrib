@@ -19,7 +19,7 @@ if err != nil {
 	panic(err)
 }
 
-source := nacos.NewConfigSource(
+source := nacos.NewSource(
 	client,
 	nacos.WithGroup("DEFAULT_GROUP"),
 	nacos.WithDataID("app.yaml"),

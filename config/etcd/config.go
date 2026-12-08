@@ -46,7 +46,10 @@ type source struct {
 	options *options
 }
 
-func New(client *clientv3.Client, opts ...Option) (config.Source, error) {
+// NewSource returns the config.Source of the key WithPath names, or of every
+// key under it with WithPrefix; a value's format is its key's extension. It
+// returns an error when no path is set.
+func NewSource(client *clientv3.Client, opts ...Option) (config.Source, error) {
 	options := &options{
 		ctx:    context.Background(),
 		path:   "",

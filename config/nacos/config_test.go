@@ -22,7 +22,7 @@ package nacos
 // 	if err != nil {
 // 		t.Fatal(err)
 // 	}
-// 	source := NewConfigSource(client, WithGroup("test"), WithDataID("test.yaml"))
+// 	source := NewSource(client, WithGroup("test"), WithDataID("test.yaml"))
 
 // 	type fields struct {
 // 		source config.Source
@@ -131,7 +131,7 @@ package nacos
 // 		t.Fatal(err)
 // 	}
 
-// 	source := NewConfigSource(client, WithGroup("test"), WithDataID("test.yaml"))
+// 	source := NewSource(client, WithGroup("test"), WithDataID("test.yaml"))
 
 // 	type fields struct {
 // 		source config.Source

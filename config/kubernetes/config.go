@@ -26,37 +26,37 @@ type options struct {
 	Master        string
 }
 
-// Namespace sets the namespace of the ConfigMaps to load; it is required.
-func Namespace(ns string) Option {
+// WithNamespace sets the namespace of the ConfigMaps to load; it is required.
+func WithNamespace(ns string) Option {
 	return func(o *options) {
 		o.Namespace = ns
 	}
 }
 
-// LabelSelector selects ConfigMaps by label, such as app=test.
-func LabelSelector(label string) Option {
+// WithLabelSelector selects ConfigMaps by label, such as app=test.
+func WithLabelSelector(label string) Option {
 	return func(o *options) {
 		o.LabelSelector = label
 	}
 }
 
-// FieldSelector selects ConfigMaps by field, such as metadata.name=app.
-func FieldSelector(field string) Option {
+// WithFieldSelector selects ConfigMaps by field, such as metadata.name=app.
+func WithFieldSelector(field string) Option {
 	return func(o *options) {
 		o.FieldSelector = field
 	}
 }
 
-// KubeConfig sets the kubeconfig file, for running outside the cluster.
+// WithKubeConfig sets the kubeconfig file, for running outside the cluster.
 // Without it the source uses the in-cluster config.
-func KubeConfig(config string) Option {
+func WithKubeConfig(config string) Option {
 	return func(o *options) {
 		o.KubeConfig = config
 	}
 }
 
-// Master sets the API server URL, used with KubeConfig.
-func Master(master string) Option {
+// WithMaster sets the API server URL, used with WithKubeConfig.
+func WithMaster(master string) Option {
 	return func(o *options) {
 		o.Master = master
 	}

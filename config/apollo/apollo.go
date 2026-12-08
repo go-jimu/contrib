@@ -112,6 +112,8 @@ func WithOriginalConfig() Option {
 	}
 }
 
+// NewSource returns the config.Source of the Apollo namespaces WithNamespace
+// names.
 func NewSource(opts ...Option) config.Source {
 	op := options{}
 	for _, o := range opts {

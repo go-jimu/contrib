@@ -18,7 +18,7 @@ const testKey = "/gojimu/test/config"
 // 		t.Fatal(err)
 // 	}
 
-// 	source, err := New(client, WithPath(testKey))
+// 	source, err := NewSource(client, WithPath(testKey))
 // 	if err != nil {
 // 		t.Fatal(err)
 // 	}
@@ -77,7 +77,7 @@ const testKey = "/gojimu/test/config"
 // 		t.Fatal(err)
 // 	}
 
-// 	source, err := New(client, WithPath(tp), WithPrefix(true))
+// 	source, err := NewSource(client, WithPath(tp), WithPrefix(true))
 // 	if err != nil {
 // 		t.Fatal(err)
 // 	}
