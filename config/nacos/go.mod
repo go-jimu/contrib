@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/config/nacos
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.0
+	github.com/go-jimu/components v1.0.1
 	github.com/nacos-group/nacos-sdk-go/v2 v2.3.6
 )
 

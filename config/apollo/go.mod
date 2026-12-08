@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/apolloconfig/agollo/v5 v5.0.0
-	github.com/go-jimu/components v1.0.0
+	github.com/go-jimu/components v1.0.1
 )
 
 require (
