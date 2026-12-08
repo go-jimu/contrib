@@ -15,6 +15,7 @@ import (
 	"github.com/go-jimu/components/transaction"
 	jimupgx "github.com/go-jimu/contrib/transaction/pgx"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -420,14 +421,56 @@ func TestIntegrationSwallowedErrorRollsBackAtCommit(t *testing.T) {
 		}
 		return transaction.AfterCommit(ctx, func(context.Context) { afterCommit = true })
 	})
-	if !errors.Is(err, transaction.ErrOutcomeUnknown) || !errors.Is(err, pgx.ErrTxCommitRollback) {
-		t.Fatalf("Within() error = %v, want ErrOutcomeUnknown and pgx.ErrTxCommitRollback", err)
+	if !errors.Is(err, pgx.ErrTxCommitRollback) || errors.Is(err, transaction.ErrOutcomeUnknown) {
+		t.Fatalf("Within() error = %v, want pgx.ErrTxCommitRollback, not ErrOutcomeUnknown: the server reported the rollback", err)
 	}
 	if afterCommit {
 		t.Fatal("AfterCommit hook ran after COMMIT rolled back")
 	}
 	if n := count(t, pool, "first", "second"); n != 0 {
 		t.Fatalf("rows of the rolled back transaction = %d, want 0", n)
+	}
+}
+
+// TestIntegrationDeferredConstraintFailsAtCommit covers a constraint checked
+// at COMMIT: the server answers COMMIT with an error and rolls back, so
+// Within returns that error as it returns fn's own.
+func TestIntegrationDeferredConstraintFailsAtCommit(t *testing.T) {
+	db, pool := newDB(t)
+	for _, q := range []string{
+		"DROP TABLE IF EXISTS deferred_item",
+		"CREATE TABLE deferred_item (id TEXT, CONSTRAINT deferred_item_id_key UNIQUE (id) DEFERRABLE INITIALLY DEFERRED)",
+	} {
+		if _, err := pool.Exec(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	afterCommit := false
+	err := db.Manager().Within(context.Background(), func(ctx context.Context) error {
+		session, err := db.Session(ctx)
+		if err != nil {
+			return err
+		}
+		for range 2 {
+			if _, err := session.Exec(ctx, "INSERT INTO deferred_item (id) VALUES ('dup')"); err != nil {
+				return fmt.Errorf("deferred check failed at the statement: %w", err)
+			}
+		}
+		return transaction.AfterCommit(ctx, func(context.Context) { afterCommit = true })
+	})
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok || pgErr.Code != "23505" {
+		t.Fatalf("Within() error = %v, want SQLSTATE 23505 from COMMIT", err)
+	}
+	if errors.Is(err, transaction.ErrOutcomeUnknown) || errors.Is(err, transaction.ErrConflict) {
+		t.Fatalf("Within() error = %v, want neither ErrOutcomeUnknown nor ErrConflict", err)
+	}
+	if afterCommit {
+		t.Fatal("AfterCommit hook ran after COMMIT failed")
+	}
+	var n int
+	if err := pool.QueryRow(context.Background(), "SELECT COUNT(*) FROM deferred_item").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("committed rows = %d, %v; want 0", n, err)
 	}
 }
 
@@ -628,8 +671,8 @@ func TestIntegrationCancelledContextBeforeCommit(t *testing.T) {
 			return nil
 		})
 	})
-	if !errors.Is(err, transaction.ErrOutcomeUnknown) || !errors.Is(err, context.Canceled) {
-		t.Fatalf("Within() error = %v, want ErrOutcomeUnknown and context.Canceled", err)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, transaction.ErrOutcomeUnknown) {
+		t.Fatalf("Within() error = %v, want context.Canceled, not ErrOutcomeUnknown: COMMIT was never sent", err)
 	}
 	if n := count(t, pool, "cancelled"); n != 0 {
 		t.Fatalf("count = %d, want 0: COMMIT never reached the server", n)

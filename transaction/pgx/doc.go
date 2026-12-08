@@ -67,9 +67,9 @@
 // ON CONFLICT DO NOTHING, and read the affected rows.
 //
 // When fn swallows such an error and returns nil, the server answers COMMIT
-// with a rollback, and Within returns an error matching both
-// transaction.ErrOutcomeUnknown and pgx.ErrTxCommitRollback. That error
-// means the transaction rolled back; the bug is in fn.
+// with a rollback, and Within returns an error matching
+// pgx.ErrTxCommitRollback, as it returns fn's own error: the transaction
+// rolled back, and the bug is in fn.
 //
 // # Conflicts
 //
@@ -78,6 +78,23 @@
 // NOWAIT raise) as conflicts; see the transaction package's "Conflict and
 // unknown outcome". PostgreSQL rolls the whole transaction back on each of
 // them, at a statement or at COMMIT, so running fn again may succeed.
+//
+// # Commit errors
+//
+// The DB reports a failed COMMIT as rolled back, which keeps Within from
+// returning transaction.ErrOutcomeUnknown (see "Conflict and unknown
+// outcome" in package transaction), in three cases:
+//
+//   - the server answered COMMIT with a rollback (pgx.ErrTxCommitRollback);
+//   - the server answered COMMIT with an error of severity ERROR, such as a
+//     deferred constraint that fails, or 40001, which Within then returns as
+//     transaction.ErrConflict;
+//   - COMMIT was never sent (pgconn.SafeToRetry), such as when the ctx of
+//     Within ended before it.
+//
+// Every other COMMIT error leaves the outcome unknown: a network error or a
+// timeout, and a FATAL error, which a server that terminates the connection
+// while waiting for synchronous replication sends after committing locally.
 //
 // # Isolation
 //
@@ -99,10 +116,12 @@
 // # Context
 //
 // The transaction is bound to the ctx passed to Within: COMMIT runs on that
-// ctx, so when the ctx ends before COMMIT, COMMIT fails, the connection
-// closes, the server rolls back, and Within reports
-// transaction.ErrOutcomeUnknown. Statements run on the ctx each repository
-// passes, normally one derived from it.
+// ctx, so when the ctx ends before COMMIT, COMMIT is never sent, the
+// connection closes, the server rolls back, and Within returns an error
+// matching the ctx's error, as it returns fn's own error. When the ctx ends
+// while COMMIT is in flight, Within reports transaction.ErrOutcomeUnknown.
+// Statements run on the ctx each repository passes, normally one derived
+// from it.
 //
 // ROLLBACK runs on a ctx that keeps the values of that ctx and ignores its
 // cancellation, for at most five seconds, so a use case cancelled between

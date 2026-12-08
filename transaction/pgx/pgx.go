@@ -151,6 +151,23 @@ func (*driver) IsConflict(err error) bool {
 	return IsConflict(err)
 }
 
+// RolledBack reports whether commitErr, from tx.Commit, means the
+// transaction did not commit. See "Commit errors".
+func (*driver) RolledBack(commitErr error) bool {
+	if errors.Is(commitErr, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(commitErr) {
+		return true
+	}
+	pgErr, ok := errors.AsType[*pgconn.PgError](commitErr)
+	if !ok {
+		return false
+	}
+	severity := pgErr.SeverityUnlocalized
+	if severity == "" {
+		severity = pgErr.Severity
+	}
+	return severity == "ERROR"
+}
+
 // tx is one pgx transaction, bound to the ctx it began with. See "Context".
 type tx struct {
 	ctx      context.Context
