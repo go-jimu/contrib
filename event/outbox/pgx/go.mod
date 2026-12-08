@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/event/outbox/pgx
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.5-0.20261208150503-26a0d541877f
+	github.com/go-jimu/components v1.0.5
 	github.com/go-jimu/contrib/transaction/pgx v1.0.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/testcontainers/testcontainers-go v0.45.0
