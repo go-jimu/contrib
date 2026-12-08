@@ -25,5 +25,8 @@
 // errors (such as data too long) and leaving the active InnoDB transaction
 // committable. Concurrent transactions serialize on InnoDB's primary key
 // record lock. The table uses utf8mb4_0900_bin collation so case- and
-// accent-differing keys never collide.
+// accent-differing keys never collide. Consumers and message IDs hold 191
+// characters: a longer one fails with ErrTooLong before it reaches MySQL,
+// which would cut excess trailing spaces even in strict mode and report a
+// different message as a duplicate.
 package xorm

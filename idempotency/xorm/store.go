@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-jimu/components/idempotency"
 	"github.com/go-jimu/components/transaction"
@@ -19,6 +20,12 @@ const DefaultTable = "idempotency_records"
 // purgeBatch bounds the rows one Purge statement deletes, so a large purge
 // holds locks briefly.
 const purgeBatch = 1000
+
+// Character lengths of the key columns.
+const (
+	keyLength         = 191
+	fingerprintLength = 128
+)
 
 const (
 	maxAcquireRetries = 8
@@ -117,6 +124,19 @@ func (s *Store) Acquire(ctx context.Context, req idempotency.AcquireRequest) (id
 	}
 	if req.Key == "" {
 		return idempotency.AcquireResult{}, idempotency.ErrEmptyKey
+	}
+	for _, field := range []struct {
+		column, value string
+		limit         int
+	}{
+		{"scope", req.Scope, keyLength},
+		{"key", req.Key, keyLength},
+		{"owner", req.Owner, keyLength},
+		{"fingerprint", req.Fingerprint, fingerprintLength},
+	} {
+		if err := checkLength(field.column, field.value, field.limit); err != nil {
+			return idempotency.AcquireResult{}, err
+		}
 	}
 
 	detached := transaction.Detach(ctx)
@@ -455,4 +475,13 @@ func fromMicros(us int64) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMicro(us)
+}
+
+// checkLength returns ErrTooLong when value has more characters, as MySQL
+// counts them, than limit. See "Table".
+func checkLength(column, value string, limit int) error {
+	if n := utf8.RuneCountInString(value); n > limit {
+		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrTooLong, column, n, limit)
+	}
+	return nil
 }

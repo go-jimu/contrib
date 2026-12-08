@@ -311,3 +311,44 @@ func TestIntegrationCaseSensitivityAndStrictOverflow(t *testing.T) {
 		t.Fatal("overlong key succeeded, want MySQL strict-mode error")
 	}
 }
+
+// TestIntegrationKeysAreExactAndBounded covers values at and past the
+// character lengths of their columns: MySQL cuts excess trailing spaces even
+// in strict mode, which would store one key as another.
+func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
+	store, _, _ := newStore(t)
+	now := time.Now()
+	full, fingerprint := strings.Repeat("k", 191), strings.Repeat("f", 128)
+	valid := func(key string) idempotency.AcquireRequest {
+		return idempotency.AcquireRequest{
+			Scope: "scope-a", Key: key, Fingerprint: fingerprint, Owner: full,
+			Now: now, LeaseUntil: now.Add(time.Minute), ExpiresAt: now.Add(time.Hour),
+		}
+	}
+	for _, key := range []string{full, strings.Repeat("é", 191)} {
+		res, err := store.Acquire(t.Context(), valid(key))
+		if err != nil || res.Outcome != idempotency.AcquireNew {
+			t.Fatalf("Acquire(key of 191 characters) = (%v, %v), want AcquireNew", res.Outcome, err)
+		}
+		if err := store.Complete(t.Context(), res.Lease, []byte("x"), now.Add(time.Hour)); err != nil {
+			t.Fatalf("Complete(owner of 191 characters) = %v", err)
+		}
+	}
+	tests := []struct {
+		name   string
+		change func(*idempotency.AcquireRequest)
+	}{
+		{"scope with a space", func(r *idempotency.AcquireRequest) { r.Scope = full + " " }},
+		{"key with a space", func(r *idempotency.AcquireRequest) { r.Key = full + " " }},
+		{"key of 192 characters", func(r *idempotency.AcquireRequest) { r.Key = full + "k" }},
+		{"owner with a space", func(r *idempotency.AcquireRequest) { r.Owner = full + " " }},
+		{"fingerprint with a space", func(r *idempotency.AcquireRequest) { r.Fingerprint = fingerprint + " " }},
+	}
+	for _, tt := range tests {
+		req := valid("fresh-key")
+		tt.change(&req)
+		if res, err := store.Acquire(t.Context(), req); !errors.Is(err, idemxorm.ErrTooLong) {
+			t.Fatalf("Acquire(%s) = (%v, %v), want ErrTooLong", tt.name, res.Outcome, err)
+		}
+	}
+}

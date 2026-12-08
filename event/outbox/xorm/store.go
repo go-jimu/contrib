@@ -26,6 +26,13 @@ const purgeBatch = 1000
 // payloads never fail with MySQL 1406 (including on tables created with TEXT).
 const maxLastErrorBytes = 65535
 
+// Character lengths of the id column and of the handler and lease_owner
+// columns.
+const (
+	idLength  = 64
+	keyLength = 191
+)
+
 var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
 // Store is an outbox.Store in a MySQL table of db; see the package
@@ -133,6 +140,12 @@ func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 	placeholders := make([]string, len(records))
 	args := []any{}
 	for i, r := range records {
+		if err := checkLength("record ID", r.ID, idLength); err != nil {
+			return err
+		}
+		if err := checkLength("handler", r.Handler, keyLength); err != nil {
+			return err
+		}
 		stored, err := toRow(r)
 		if err != nil {
 			return err
@@ -151,6 +164,9 @@ func (s *Store) Insert(ctx context.Context, records []outbox.Record) error {
 func (s *Store) Claim(ctx context.Context, req outbox.ClaimRequest) ([]outbox.Record, error) {
 	if len(req.Handlers) == 0 || req.Limit <= 0 {
 		return nil, nil
+	}
+	if err := checkLength("lease owner", req.Owner, keyLength); err != nil {
+		return nil, err
 	}
 	var claimed []outbox.Record
 	err := s.db.Manager().Within(ctx, func(ctx context.Context) error {
@@ -423,4 +439,13 @@ func fromMicros(us int64) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMicro(us)
+}
+
+// checkLength returns ErrTooLong when value has more characters, as MySQL
+// counts them, than limit. See "Table".
+func checkLength(column, value string, limit int) error {
+	if n := utf8.RuneCountInString(value); n > limit {
+		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrTooLong, column, n, limit)
+	}
+	return nil
 }

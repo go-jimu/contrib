@@ -33,7 +33,9 @@
 // every Guard on the database; Schema returns its DDL. Times are BIGINT Unix
 // microseconds, so the DSN's parseTime and loc settings do not affect them,
 // and 0 means unset. Status values are those of idempotency.Status: 1
-// in_progress, 2 completed.
+// in_progress, 2 completed. Scopes, keys, and owners hold 191 characters,
+// and fingerprints 128. A longer value fails with ErrTooLong before it
+// reaches MySQL, which would cut excess trailing spaces even in strict mode.
 //
 // Acquire performs an autocommit INSERT on the primary key (scope, idem_key)
 // first to avoid InnoDB gap-lock deadlocks on fresh keys, falling back to a

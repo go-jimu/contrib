@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-jimu/components/message/inbox"
 	jimuxorm "github.com/go-jimu/contrib/transaction/xorm"
@@ -20,6 +21,9 @@ const DefaultTable = "inbox_records"
 const purgeBatch = 1000
 
 const mysqlErrDupEntry = 1062
+
+// keyLength is the character length of the consumer and message_id columns.
+const keyLength = 191
 
 var tableName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
@@ -94,6 +98,12 @@ func (s *Store) Record(ctx context.Context, consumer, messageID string, processe
 	if messageID == "" {
 		return inbox.ErrEmptyMessageID
 	}
+	if err := checkLength("consumer", consumer, keyLength); err != nil {
+		return err
+	}
+	if err := checkLength("message ID", messageID, keyLength); err != nil {
+		return err
+	}
 	query := fmt.Sprintf("INSERT INTO `%s` (consumer, message_id, processed_at) VALUES (?, ?, ?)", s.table)
 	if _, err := session.Exec(query, consumer, messageID, micros(processedAt)); err != nil {
 		if isMySQLDuplicate(err) {
@@ -138,4 +148,13 @@ func micros(t time.Time) int64 {
 		return 0
 	}
 	return t.UnixMicro()
+}
+
+// checkLength returns ErrTooLong when value has more characters, as MySQL
+// counts them, than limit. See "Table".
+func checkLength(column, value string, limit int) error {
+	if n := utf8.RuneCountInString(value); n > limit {
+		return fmt.Errorf("%w: %s has %d characters, the column holds %d", ErrTooLong, column, n, limit)
+	}
+	return nil
 }

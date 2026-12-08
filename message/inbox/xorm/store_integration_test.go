@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-jimu/components/message"
 	"github.com/go-jimu/components/message/inbox"
@@ -226,5 +227,37 @@ func TestIntegrationCaseSensitivityAndStrictOverflow(t *testing.T) {
 	}
 	if errors.Is(err, inbox.ErrDuplicate) {
 		t.Fatalf("overlong message_id returned ErrDuplicate: %v", err)
+	}
+}
+
+// TestIntegrationKeysAreExactAndBounded covers keys at and past the 191
+// characters of their columns: MySQL cuts excess trailing spaces even in
+// strict mode, which would store a different message ID as one already
+// processed.
+func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
+	store, db, _ := newStore(t)
+	now := time.Now().Truncate(time.Millisecond)
+	record := func(consumer, messageID string) error {
+		return db.Manager().Within(t.Context(), func(ctx context.Context) error {
+			return store.Record(ctx, consumer, messageID, now)
+		})
+	}
+	full := strings.Repeat("k", 191)
+	accented := strings.Repeat("é", 191) // 191 characters in 382 bytes
+	for _, key := range []string{full, accented} {
+		if err := record("consumer-a", key); err != nil {
+			t.Fatalf("Record(message ID of 191 characters) = %v, want nil", err)
+		}
+		if err := record(key, "msg-1"); err != nil {
+			t.Fatalf("Record(consumer of 191 characters) = %v, want nil", err)
+		}
+	}
+	for _, key := range []string{full + " ", full + "k", accented + " "} {
+		if err := record("consumer-a", key); !errors.Is(err, inboxxorm.ErrTooLong) {
+			t.Fatalf("Record(message ID of %d characters) = %v, want ErrTooLong", utf8.RuneCountInString(key), err)
+		}
+		if err := record(key, "msg-1"); !errors.Is(err, inboxxorm.ErrTooLong) {
+			t.Fatalf("Record(consumer of %d characters) = %v, want ErrTooLong", utf8.RuneCountInString(key), err)
+		}
 	}
 }

@@ -447,3 +447,53 @@ func TestIntegrationBinaryCollationAndLargeErrorTruncation(t *testing.T) {
 		t.Fatalf("LastError length = %d, want <= 65535", len(failed[0].LastError))
 	}
 }
+
+// TestIntegrationKeysAreExactAndBounded covers record IDs, handlers, and
+// lease owners at and past the character lengths of their columns: MySQL
+// cuts excess trailing spaces even in strict mode, which would store one
+// value as another.
+func TestIntegrationKeysAreExactAndBounded(t *testing.T) {
+	store, db, _ := newStore(t)
+	now := time.Now()
+	id, handler := strings.Repeat("i", 64), strings.Repeat("h", 191)
+	record := func(id, handler string) outbox.Record {
+		return outbox.Record{
+			ID: id, Handler: handler, Status: outbox.StatusPending,
+			Events:    []outbox.EncodedEvent{{Kind: "order.paid", Payload: []byte("{}")}},
+			CreatedAt: now, UpdatedAt: now, NextAttemptAt: now,
+		}
+	}
+	insert := func(r outbox.Record) error {
+		return db.Manager().Within(t.Context(), func(ctx context.Context) error {
+			return store.Insert(ctx, []outbox.Record{r})
+		})
+	}
+	if err := insert(record(id, handler)); err != nil {
+		t.Fatalf("Insert(ID of 64 and handler of 191 characters) = %v, want nil", err)
+	}
+	for name, r := range map[string]outbox.Record{
+		"ID with a space":      record(strings.Repeat("j", 64)+" ", "a"),
+		"ID of 65 characters":  record(strings.Repeat("j", 65), "a"),
+		"handler with a space": record("r-2", handler+" "),
+	} {
+		if err := insert(r); !errors.Is(err, outboxxorm.ErrTooLong) {
+			t.Fatalf("Insert(%s) = %v, want ErrTooLong", name, err)
+		}
+	}
+	claim := func(owner string) ([]outbox.Record, error) {
+		return store.Claim(t.Context(), outbox.ClaimRequest{
+			Owner: owner, Handlers: []string{handler}, Now: now.Add(time.Second),
+			LeaseUntil: now.Add(time.Minute), Limit: 10,
+		})
+	}
+	if got, err := claim(handler + " "); !errors.Is(err, outboxxorm.ErrTooLong) {
+		t.Fatalf("Claim(owner with a space) = (%d records, %v), want ErrTooLong", len(got), err)
+	}
+	got, err := claim(handler)
+	if err != nil || len(got) != 1 || got[0].ID != id || got[0].LeaseOwner != handler {
+		t.Fatalf("Claim(owner of 191 characters) = (%v, %v), want the record leased to that owner", got, err)
+	}
+	if err := store.Complete(t.Context(), outbox.LeaseOf(got[0])); err != nil {
+		t.Fatalf("Complete(lease of owner of 191 characters) = %v", err)
+	}
+}

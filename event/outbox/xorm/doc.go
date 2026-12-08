@@ -25,4 +25,8 @@
 //	FROM outbox_records WHERE status = 3 ORDER BY created_at;
 //
 // Status values are those of outbox.Status: 1 pending, 2 done, 3 failed.
+//
+// Record IDs hold 64 characters, and handlers and lease owners 191. A longer
+// value fails with ErrTooLong before it reaches MySQL, which would cut
+// excess trailing spaces even in strict mode.
 package xorm
