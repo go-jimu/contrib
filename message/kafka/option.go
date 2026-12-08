@@ -70,7 +70,7 @@ type config struct {
 	concurrency         int
 	maxPollRecordsSet   bool
 	deliveryLimit       int
-	afterFunc           func(time.Duration, func())
+	afterFunc           func(time.Duration, func()) func() bool
 	publishRetry        publishRetryConfig
 	closeClient         bool
 	headerNames         HeaderNames
@@ -97,7 +97,7 @@ func defaultConfig() config {
 		commitTimeout:  10 * time.Second,
 		maxPollRecords: DefaultMaxPollRecords,
 		deliveryLimit:  DefaultDeliveryLimit,
-		afterFunc:      func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+		afterFunc:      func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
 		publishRetry:   publishRetryConfig{maxAttempts: 1},
 		headerNames:    defaultHeaderNames(),
 	}
@@ -227,9 +227,7 @@ func WithPropagator(propagator observe.Propagator) Option {
 // publisher only.
 func WithPublishRetry(maxAttempts int, backoff retry.Backoff) Option {
 	return func(cfg *config) {
-		if maxAttempts > 1 {
-			cfg.publishRetry.maxAttempts = maxAttempts
-		}
+		cfg.publishRetry.maxAttempts = max(maxAttempts, 1)
 		cfg.publishRetry.backoff = backoff
 	}
 }

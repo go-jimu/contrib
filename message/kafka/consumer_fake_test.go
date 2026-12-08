@@ -147,8 +147,9 @@ func (f *fakeConsumerClient) committedOffsets() [][]string {
 
 // scheduledResume is one call to the consumer's afterFunc.
 type scheduledResume struct {
-	delay time.Duration
-	fn    func()
+	delay   time.Duration
+	fn      func()
+	stopped bool
 }
 
 // resumeRecorder replaces time.AfterFunc so a test fires resumes itself.
@@ -157,10 +158,24 @@ type resumeRecorder struct {
 	scheduled []scheduledResume
 }
 
-func (r *resumeRecorder) afterFunc(delay time.Duration, fn func()) {
+func (r *resumeRecorder) afterFunc(delay time.Duration, fn func()) func() bool {
+	r.mu.Lock()
+	idx := len(r.scheduled)
+	r.scheduled = append(r.scheduled, scheduledResume{delay: delay, fn: fn})
+	r.mu.Unlock()
+	return func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		wasActive := !r.scheduled[idx].stopped
+		r.scheduled[idx].stopped = true
+		return wasActive
+	}
+}
+
+func (r *resumeRecorder) stopped(i int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.scheduled = append(r.scheduled, scheduledResume{delay: delay, fn: fn})
+	return i < len(r.scheduled) && r.scheduled[i].stopped
 }
 
 func (r *resumeRecorder) delays() []time.Duration {

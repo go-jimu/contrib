@@ -254,23 +254,36 @@ func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) k
 	startedAt := time.Now()
 	attempt := int(c.deliveryCount(record))
 	obsCtx, end := observe.Start(rctx, c.cfg.observer, c.recordOperation(record, "consume", attempt))
+	ended := false
+	defer func() {
+		if !ended {
+			end(observe.Result{Outcome: observe.OutcomePanic, Duration: time.Since(startedAt), Final: true})
+		}
+	}()
+	finish := func(res observe.Result) {
+		if !ended {
+			ended = true
+			res.Duration = time.Since(startedAt)
+			end(res)
+		}
+	}
 
 	timeout, expired := c.handlerTimeout(record)
 	if expired {
 		// The broker may already have handed the record to another member.
 		c.log.LogAttrs(obsCtx, slog.LevelWarn, "kafka record lock expiring, released unhandled", recordAttrs(record)...)
-		end(observe.Result{Outcome: observe.OutcomeDropped, Duration: time.Since(startedAt)})
+		finish(observe.Result{Outcome: observe.OutcomeDropped})
 		return kgo.AckRelease
 	}
 	msg, stage, err := c.dispatch(ctx, obsCtx, record, timeout)
 	if err == nil {
-		end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
+		finish(observe.Result{Outcome: observe.OutcomeSuccess})
 		return kgo.AckAccept
 	}
 	if ctx.Err() != nil {
 		// A forced stop, not a failure of the record: deliver it again. A
 		// failure during a graceful Shutdown is decided as usual.
-		end(observe.Result{Outcome: observe.OutcomeDropped, Err: ctx.Err(), Duration: time.Since(startedAt)})
+		finish(observe.Result{Outcome: observe.OutcomeDropped, Err: ctx.Err()})
 		return kgo.AckRelease
 	}
 
@@ -282,6 +295,9 @@ func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) k
 		Attempt: attempt,
 	}
 	action := c.policy.Decide(obsCtx, failure)
+	if action != ShareActionReject && action != ShareActionAccept {
+		action = ShareActionRelease
+	}
 	failure.Final = action != ShareActionRelease ||
 		(c.cfg.deliveryLimit > 0 && failure.Attempt >= c.cfg.deliveryLimit)
 	c.observe(obsCtx, failure)
@@ -289,29 +305,31 @@ func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) k
 	switch action {
 	case ShareActionReject:
 		c.log.LogAttrs(obsCtx, slog.LevelError, "kafka message rejected", failureAttrs(failure)...)
-		end(observe.Result{
-			Outcome:  outcomeForFinalFailure(err, observe.OutcomeDropped),
-			Err:      err,
-			Duration: time.Since(startedAt),
-			Final:    true,
+		finish(observe.Result{
+			Outcome: outcomeForFinalFailure(err, observe.OutcomeDropped),
+			Err:     err,
+			Final:   true,
 		})
 		return kgo.AckReject
 	case ShareActionAccept:
 		c.log.LogAttrs(obsCtx, slog.LevelError, "kafka message failure accepted", failureAttrs(failure)...)
-		end(observe.Result{
-			Outcome:  outcomeForFinalFailure(err, observe.OutcomeDropped),
-			Err:      err,
-			Duration: time.Since(startedAt),
-			Final:    true,
+		finish(observe.Result{
+			Outcome: outcomeForFinalFailure(err, observe.OutcomeDropped),
+			Err:     err,
+			Final:   true,
 		})
 		return kgo.AckAccept
 	default:
 		if failure.Final {
 			c.log.LogAttrs(obsCtx, slog.LevelError, "kafka message released on last delivery", failureAttrs(failure)...)
-			end(observe.Result{Outcome: observe.OutcomeDropped, Err: err, Duration: time.Since(startedAt), Final: true})
+			finish(observe.Result{
+				Outcome: outcomeForFinalFailure(err, observe.OutcomeDropped),
+				Err:     err,
+				Final:   true,
+			})
 		} else {
 			c.log.LogAttrs(obsCtx, slog.LevelWarn, "kafka message released", failureAttrs(failure)...)
-			end(observe.Result{Outcome: observe.OutcomeRetried, Err: err, Duration: time.Since(startedAt)})
+			finish(observe.Result{Outcome: outcomeForRetryFailure(err), Err: err})
 		}
 		return kgo.AckRelease
 	}

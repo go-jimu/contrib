@@ -2,11 +2,14 @@ package kafka
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"time"
 
 	"github.com/go-jimu/components/message"
 	"github.com/go-jimu/components/observe"
 	"github.com/go-jimu/components/retry"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -52,24 +55,41 @@ func newPublisher(client producerClient, cfg config) message.Publisher {
 	}
 }
 
-func (p *publisher) Publish(ctx context.Context, msg message.Message) error {
+func (p *publisher) Publish(ctx context.Context, msg message.Message) (err error) {
 	if p.client == nil {
 		return ErrNilClient
 	}
 
 	startedAt := time.Now()
+	record, recErr := messageToRecord(msg, p.cfg)
+	topic := ""
+	if record != nil {
+		topic = record.Topic
+	}
 	obsCtx, end := observe.Start(ctx, p.cfg.observer, observe.Operation{
 		Component: "message.kafka",
 		Action:    "publish",
 		Kind:      string(msg.Kind()),
 		Key:       msg.Key(),
 		ID:        msg.ID(),
+		Queue:     topic,
 	})
+	panicked := true
+	defer func() {
+		if panicked {
+			end(observe.Result{Outcome: observe.OutcomePanic, Duration: time.Since(startedAt), Final: true})
+			return
+		}
+		if err != nil {
+			end(observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: time.Since(startedAt), Final: true})
+			return
+		}
+		end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
+	}()
 
-	record, err := messageToRecord(msg, p.cfg)
-	if err != nil {
-		end(observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: time.Since(startedAt), Final: true})
-		return err
+	if recErr != nil {
+		panicked = false
+		return recErr
 	}
 	injectRecordHeaders(obsCtx, p.cfg, msg, record)
 
@@ -78,19 +98,35 @@ func (p *publisher) Publish(ctx context.Context, msg message.Message) error {
 		err = p.client.ProduceSync(obsCtx, record).FirstErr()
 	} else {
 		err = retry.Do(obsCtx, func(ctx context.Context) error {
-			return p.client.ProduceSync(ctx, record).FirstErr()
+			return p.client.ProduceSync(ctx, cloneProduceRecord(record)).FirstErr()
 		},
 			retry.WithMaxAttempts(attempts),
 			retry.WithBackoff(p.cfg.publishRetry.backoff),
-			retry.WithIf(func(err error) bool { return err != nil }),
+			retry.WithIf(isRetriableProduceError),
 		)
 	}
-	if err != nil {
-		end(observe.Result{Outcome: observe.OutcomeError, Err: err, Duration: time.Since(startedAt), Final: true})
-		return err
+	panicked = false
+	return err
+}
+
+func cloneProduceRecord(src *kgo.Record) *kgo.Record {
+	return &kgo.Record{
+		Topic:     src.Topic,
+		Key:       src.Key,
+		Value:     src.Value,
+		Timestamp: src.Timestamp,
+		Headers:   slices.Clone(src.Headers),
 	}
-	end(observe.Result{Outcome: observe.OutcomeSuccess, Duration: time.Since(startedAt)})
-	return nil
+}
+
+func isRetriableProduceError(err error) bool {
+	if err == nil || errors.Is(err, kgo.ErrClientClosed) {
+		return false
+	}
+	if ke, ok := errors.AsType[*kerr.Error](err); ok {
+		return ke.Retriable
+	}
+	return true
 }
 
 func injectRecordHeaders(ctx context.Context, cfg config, msg message.Message, record *kgo.Record) {

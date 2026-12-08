@@ -68,6 +68,11 @@ func (d *dispatcher) recordOperation(record *kgo.Record, action string, attempt 
 	op.Key = string(record.Key)
 	op.ID = headerValue(record.Headers, d.cfg.headerNames.MessageID)
 	op.Kind = headerValue(record.Headers, d.cfg.headerNames.MessageKind)
+	if op.Kind == "" && !d.cfg.defaultKindResolver && d.cfg.kindResolver != nil {
+		if kind, err := d.cfg.kindResolver(record); err == nil {
+			op.Kind = string(kind)
+		}
+	}
 	return op
 }
 
@@ -80,6 +85,13 @@ func outcomeForFinalFailure(err error, fallback observe.Outcome) observe.Outcome
 	default:
 		return fallback
 	}
+}
+
+func outcomeForRetryFailure(err error) observe.Outcome {
+	if errors.Is(err, ErrHandlerPanic) {
+		return observe.OutcomePanic
+	}
+	return observe.OutcomeRetried
 }
 
 // dispatch decodes record and runs its handlers within timeout, on a ctx

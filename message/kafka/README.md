@@ -159,7 +159,8 @@ failures" in the package documentation before picking one.
 ## Failed messages
 
 The consumer publishes no retry or dead-letter records. A handler marks a
-failure a retry cannot fix with `kafka.NonRetryable(err)`. To keep the records
+failure a retry cannot fix by wrapping `message.ErrPermanent` (keeping
+application handlers free of provider imports). To keep the records
 the policy drops, set a `Recoverer`; the offset is committed only after it
 succeeds:
 
