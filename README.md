@@ -4,7 +4,8 @@ Provider adapters for [`github.com/go-jimu/components`](https://github.com/go-ji
 
 This repository keeps optional integrations outside the core component
 contracts. Each provider is an independent Go module under its capability path,
-so applications can depend only on the adapters they actually use.
+mirroring `components` 1:1 so applications can depend only on the adapters they
+actually use.
 
 ## Packages
 
@@ -14,17 +15,20 @@ so applications can depend only on the adapters they actually use.
 | `config/etcd` | `components/config` | etcd |
 | `config/kubernetes` | `components/config` | Kubernetes ConfigMap |
 | `config/nacos` | `components/config` | Nacos |
-| `message/kafka` | `components/ddd/message` | Kafka through franz-go |
-| `taskqueue/asynq` | `components/taskqueue` | asynq |
 | `transaction/xorm` | `components/transaction` | xorm (MySQL conflicts) |
-| `event/outbox/xorm` | `components/ddd/event/outbox` | xorm (MySQL 8.0+ outbox records) |
+| `event/outbox/xorm` | `components/event/outbox` | xorm (MySQL 8.0+ outbox records) |
+| `message/kafka` | `components/message` | Kafka through franz-go |
+| `message/inbox/xorm` | `components/message/inbox` | xorm (MySQL consumer deduplication) |
+| `idempotency/xorm` | `components/idempotency` | xorm (MySQL lease-fenced snapshots) |
+| `observe/otel` | `components/observe`, `components/logging` | OpenTelemetry (tracing, metrics, propagation, slog) |
+| `task/asynq` | `components/task` | asynq |
 
 ## Install
 
 Install the provider module you need:
 
 ```sh
-go get github.com/go-jimu/contrib/taskqueue/asynq@latest
+go get github.com/go-jimu/contrib/task/asynq@latest
 ```
 
 Use the package-specific import path for other providers:
@@ -32,6 +36,9 @@ Use the package-specific import path for other providers:
 ```sh
 go get github.com/go-jimu/contrib/config/etcd@latest
 go get github.com/go-jimu/contrib/message/kafka@latest
+go get github.com/go-jimu/contrib/message/inbox/xorm@latest
+go get github.com/go-jimu/contrib/idempotency/xorm@latest
+go get github.com/go-jimu/contrib/observe/otel@latest
 ```
 
 Package directories have their own `go.mod` files and README documents with
@@ -42,9 +49,9 @@ provider-specific usage examples.
 Provider packages adapt concrete SDKs to stable `components` contracts. Keep
 provider imports in infrastructure or runtime wiring. Business and application
 code should depend on the provider-neutral component interfaces such as
-`config.Source`, `transaction.Transactor`, `message.Publisher`,
-`message.Subscriber`, `taskqueue.Enqueuer`, `taskqueue.Processor`, and
-`taskqueue.Worker`.
+`config.Source`, `transaction.Transactor`, `event.Dispatcher`,
+`message.Publisher`, `message.Subscriber`, `task.Enqueuer`, `task.Handler`,
+`observe.Propagator`, `observe.Observer`, and `lifecycle.Service` / `lifecycle.Runner`.
 
 ## Development
 
@@ -60,11 +67,17 @@ Run all default tests from the repository root:
 make test
 ```
 
+Verify every module's `go.mod` / `go.sum` builds cleanly without `go.work`:
+
+```sh
+make tidy-check
+```
+
 Run one provider module directly:
 
 ```sh
-cd taskqueue/asynq
-go test ./...
+cd task/asynq
+GOWORK=off go test ./...
 ```
 
 Run benchmarks:
@@ -76,12 +89,12 @@ make benchmark
 Kafka and xorm integration tests are build-tagged and require Docker:
 
 ```sh
-cd message/kafka   # or transaction/xorm
+cd message/kafka          # or transaction/xorm, event/outbox/xorm, message/inbox/xorm, idempotency/xorm
 go test -tags=integration ./...
 ```
 
 ## Release
 
 CI runs on pull requests, `master` pushes, and semantic version tags. Root tags
-such as `v0.9.5` trigger package-scoped tags for changed provider modules, for
-example `taskqueue/asynq/v0.9.5`.
+such as `v1.0.0` trigger package-scoped tags for changed provider modules, for
+example `task/asynq/v1.0.0`.
