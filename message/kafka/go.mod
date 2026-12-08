@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/message/kafka
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.1
+	github.com/go-jimu/components v1.0.2
 	github.com/moby/moby/api v1.56.1
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/twmb/franz-go v1.22.4

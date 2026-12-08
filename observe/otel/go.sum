@@ -1,7 +1,7 @@
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
-github.com/go-jimu/components v1.0.1 h1:RUe9IvxlgVd1xorfvk091cvk1EvJ7Q1mO+iW2j+7EWI=
-github.com/go-jimu/components v1.0.1/go.mod h1:9v1t8FjLkgogB580OGk81OJLCi/1S7LUrbd0Z80hbLQ=
+github.com/go-jimu/components v1.0.2 h1:d4iJNK38K+sC3m33AmR2Q+SngOF/XKAxGOkapjwVPPg=
+github.com/go-jimu/components v1.0.2/go.mod h1:9v1t8FjLkgogB580OGk81OJLCi/1S7LUrbd0Z80hbLQ=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
 github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
 github.com/go-logr/logr v1.4.4/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=

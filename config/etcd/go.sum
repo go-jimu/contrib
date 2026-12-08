@@ -6,8 +6,8 @@ github.com/coreos/go-systemd/v22 v22.7.0 h1:LAEzFkke61DFROc7zNLX/WA2i5J8gYqe0rSj
 github.com/coreos/go-systemd/v22 v22.7.0/go.mod h1:xNUYtjHu2EDXbsxz1i41wouACIwT7Ybq9o0BQhMwD0w=
 github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=
 github.com/fsnotify/fsnotify v1.10.1/go.mod h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=
-github.com/go-jimu/components v1.0.1 h1:RUe9IvxlgVd1xorfvk091cvk1EvJ7Q1mO+iW2j+7EWI=
-github.com/go-jimu/components v1.0.1/go.mod h1:9v1t8FjLkgogB580OGk81OJLCi/1S7LUrbd0Z80hbLQ=
+github.com/go-jimu/components v1.0.2 h1:d4iJNK38K+sC3m33AmR2Q+SngOF/XKAxGOkapjwVPPg=
+github.com/go-jimu/components v1.0.2/go.mod h1:9v1t8FjLkgogB580OGk81OJLCi/1S7LUrbd0Z80hbLQ=
 github.com/go-logr/logr v1.4.4 h1:tG4xh9yMsRCAiodLVTxyrkzSZ9+o0L1Kg/+cPVcbP/8=
 github.com/go-logr/logr v1.4.4/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
 github.com/go-logr/stdr v1.2.2 h1:hSWxHoqTgW2S2qGc0LTAI563KZ5YKYRhT3MFKZMbjag=

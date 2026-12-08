@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/observe/otel
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.1
+	github.com/go-jimu/components v1.0.2
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0

@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/config/etcd
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.1
+	github.com/go-jimu/components v1.0.2
 	go.etcd.io/etcd/api/v3 v3.7.4
 	go.etcd.io/etcd/client/v3 v3.7.4
 )

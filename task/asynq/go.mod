@@ -3,7 +3,7 @@ module github.com/go-jimu/contrib/task/asynq
 go 1.26.0
 
 require (
-	github.com/go-jimu/components v1.0.1
+	github.com/go-jimu/components v1.0.2
 	github.com/hibiken/asynq v0.26.0
 )
 
