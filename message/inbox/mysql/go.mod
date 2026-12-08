@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/go-jimu/components v1.0.6
-	github.com/go-jimu/contrib/transaction/mysql v0.0.0-20261208153413-31224c830eaa
+	github.com/go-jimu/contrib/transaction/mysql v1.0.4
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	google.golang.org/protobuf v1.36.12

@@ -36,8 +36,8 @@ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeO
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/go-jimu/components v1.0.6 h1:HJOV/6Q0tbMF8zqLWOhiCn6F5BdkiQVglKU/MOYvDxY=
 github.com/go-jimu/components v1.0.6/go.mod h1:9v1t8FjLkgogB580OGk81OJLCi/1S7LUrbd0Z80hbLQ=
-github.com/go-jimu/contrib/transaction/mysql v0.0.0-20261208153413-31224c830eaa h1:TsnjRZAvVFz6doh51f4xToFoiQkfptwnSiysAZA5ygI=
-github.com/go-jimu/contrib/transaction/mysql v0.0.0-20261208153413-31224c830eaa/go.mod h1:wgf7MF7YnTi7KWVsinl2rpfv4f+mVHmG4syBM+Du9TE=
+github.com/go-jimu/contrib/transaction/mysql v1.0.4 h1:wsGuUPx7QxkK6o8Q8ctW76Dp2tKpIGfB9rww6z9bp9g=
+github.com/go-jimu/contrib/transaction/mysql v1.0.4/go.mod h1:wgf7MF7YnTi7KWVsinl2rpfv4f+mVHmG4syBM+Du9TE=
 github.com/go-logr/logr v1.2.2/go.mod h1:jdQByPbusPIv2/zmleS9BjJVeZ6kBagPoEUsqbVz/1A=
 github.com/go-logr/logr v1.4.3 h1:CjnDlHq8ikf6E492q6eKboGOC0T8CDaOvkHCIg8idEI=
 github.com/go-logr/logr v1.4.3/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
