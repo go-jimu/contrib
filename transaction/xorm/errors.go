@@ -13,4 +13,8 @@ var (
 	// Statements run on that session after it ended may have autocommitted,
 	// so the outcome is unknown. See "Repositories".
 	ErrSessionEnded = errors.New("xorm transaction session was ended by a repository")
+
+	// errCommitNotSent means Commit found the ctx of Within ended and rolled
+	// back instead of sending COMMIT.
+	errCommitNotSent = errors.New("xorm transaction rolled back: ctx ended before COMMIT")
 )

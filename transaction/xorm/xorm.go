@@ -90,23 +90,57 @@ func (d *driver) Begin(ctx context.Context) (transaction.Tx, error) {
 		_ = session.Close()
 		return nil, err
 	}
-	return &tx{session: session}, nil
+	return &tx{ctx: ctx, session: session}, nil
 }
 
 func (*driver) IsConflict(err error) bool {
 	return IsMySQLConflict(err)
 }
 
-// tx is one xorm transaction. Commit and Rollback close the session after
-// ending the transaction; a Close error only concerns statement caches.
+// RolledBack reports whether commitErr, from tx.Commit, means the
+// transaction did not commit. See "Commit errors".
+func (*driver) RolledBack(commitErr error) bool {
+	if errors.Is(commitErr, errCommitNotSent) {
+		return true
+	}
+	mysqlErr, ok := errors.AsType[*mysql.MySQLError](commitErr)
+	if !ok {
+		return false
+	}
+	return mysqlErr.Number == mysqlDeadlock || mysqlErr.Number == mysqlRollbackDuringCommit
+}
+
+// MySQL error numbers whose answer to COMMIT means the server rolled the
+// whole transaction back.
+const (
+	// mysqlDeadlock is ER_LOCK_DEADLOCK, which Galera clusters also return
+	// for a transaction that loses certification at COMMIT.
+	mysqlDeadlock = 1213
+	// mysqlRollbackDuringCommit is ER_TRANSACTION_ROLLBACK_DURING_COMMIT,
+	// which Group Replication returns for a transaction that loses
+	// certification at COMMIT.
+	mysqlRollbackDuringCommit = 3101
+)
+
+// tx is one xorm transaction, bound to the ctx it began with. Commit and
+// Rollback close the session after ending the transaction; a Close error only
+// concerns statement caches.
 type tx struct {
+	ctx     context.Context
 	session *xormio.Session
 }
 
+// Commit sends COMMIT only while the ctx is live: once it has ended,
+// database/sql rolls the transaction back on its own, and its Commit reports
+// that as an error that cannot tell the rollback from other failures.
 func (t *tx) Commit() error {
 	defer func() { _ = t.session.Close() }()
 	if !t.session.IsInTx() {
 		return ErrSessionEnded
+	}
+	if err := t.ctx.Err(); err != nil {
+		_ = t.session.Rollback()
+		return fmt.Errorf("%w: %w", errCommitNotSent, err)
 	}
 	return t.session.Commit()
 }

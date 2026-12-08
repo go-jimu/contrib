@@ -54,7 +54,21 @@
 // as conflicts; see the transaction package's "Conflict and unknown outcome".
 // It recognizes no other database's conflict errors.
 //
-// The transaction is bound to the ctx passed to Within: when that ctx ends
-// before Commit, database/sql rolls the transaction back and Commit fails, so
-// Within reports transaction.ErrOutcomeUnknown.
+// # Commit errors
+//
+// The DB reports a failed COMMIT as rolled back, which keeps Within from
+// returning transaction.ErrOutcomeUnknown (see "Conflict and unknown
+// outcome" in package transaction), in two cases:
+//
+//   - the ctx passed to Within ended before COMMIT: the DB rolls back instead
+//     of committing, and Within returns an error matching the ctx's error,
+//     as it returns fn's own error;
+//   - the server answered COMMIT with error 1213, which Within returns as
+//     transaction.ErrConflict, or 3101, which a Galera or Group Replication
+//     cluster returns for a transaction that lost certification.
+//
+// Every other COMMIT error leaves the outcome unknown, error 1205 included:
+// MySQL does not promise that an error answering COMMIT rolled the
+// transaction back, and a dropped connection may have committed. When the
+// ctx ends while COMMIT is in flight, COMMIT completes or fails on its own.
 package xorm
