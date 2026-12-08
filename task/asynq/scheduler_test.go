@@ -169,48 +169,61 @@ func TestSchedulerRegisterPeriodicRejectsDuplicateAndNilRuntime(t *testing.T) {
 	}
 }
 
-// Intent: Scheduler should expose Start/Shutdown lifecycle and Run/Shutdown
-// supervision through lifecycle.Group cleanly with idempotent Shutdown.
-func TestSchedulerLifecycleStartsAndShutsDown(t *testing.T) {
+// Intent: a lifecycle.Group supervises a Scheduler as a Service: Start
+// starts the asynq scheduler, Shutdown stops it once however often it is
+// called, and Start after Shutdown is ErrStopped.
+func TestSchedulerLifecycle(t *testing.T) {
 	fake := &fakeSchedulerRuntime{}
 	scheduler := newScheduler(fake)
 
-	if err := scheduler.Start(t.Context()); err != nil {
-		t.Fatalf("Start: %v", err)
+	group := lifecycle.NewGroup(lifecycle.WithShutdownTimeout(5 * time.Second))
+	if err := group.Add("asynq-scheduler", scheduler); err != nil {
+		t.Fatalf("Add: %v", err)
 	}
-	if err := scheduler.Shutdown(t.Context()); err != nil {
-		t.Fatalf("Shutdown: %v", err)
+	if err := group.Start(t.Context()); err != nil {
+		t.Fatalf("group.Start: %v", err)
+	}
+	if !fake.started.Load() {
+		t.Fatal("scheduler runtime was not started")
+	}
+	if err := scheduler.Start(t.Context()); !errors.Is(err, lifecycle.ErrAlreadyRunning) {
+		t.Fatalf("second Start = %v, want ErrAlreadyRunning", err)
+	}
+	if err := group.Shutdown(t.Context()); err != nil {
+		t.Fatalf("group.Shutdown: %v", err)
 	}
 	if err := scheduler.Shutdown(t.Context()); err != nil {
 		t.Fatalf("second Shutdown: %v", err)
 	}
-
-	if !fake.started.Load() {
-		t.Fatal("scheduler runtime was not started")
+	if err := scheduler.Start(t.Context()); !errors.Is(err, lifecycle.ErrStopped) {
+		t.Fatalf("Start after Shutdown = %v, want ErrStopped", err)
 	}
 	if fake.shutdownCalls.Load() != 1 {
 		t.Fatalf("shutdown calls = %d, want 1", fake.shutdownCalls.Load())
 	}
 }
 
-func TestSchedulerGroupRunnerShutdown(t *testing.T) {
-	fake := &fakeSchedulerRuntime{startedCh: make(chan struct{})}
+// Intent: Start fails before starting the scheduler when Redis does not
+// answer, and may be retried.
+func TestSchedulerStartFailsWhenRedisUnreachable(t *testing.T) {
+	cause := errors.New("dial tcp: connection refused")
+	fake := &fakeSchedulerRuntime{pingErr: cause}
 	scheduler := newScheduler(fake)
-
-	group := lifecycle.NewGroup(lifecycle.WithShutdownTimeout(5 * time.Second))
-	if err := group.AddRunner("asynq-scheduler", scheduler); err != nil {
-		t.Fatalf("AddRunner: %v", err)
+	if err := scheduler.Start(t.Context()); !errors.Is(err, ErrUnreachable) || !errors.Is(err, cause) {
+		t.Fatalf("Start = %v, want ErrUnreachable wrapping the cause", err)
 	}
-	if err := group.Start(t.Context()); err != nil {
-		t.Fatalf("group.Start: %v", err)
+	if fake.started.Load() {
+		t.Fatal("scheduler started with Redis down")
 	}
-	<-fake.startedCh
-
-	if err := group.Shutdown(t.Context()); err != nil {
-		t.Fatalf("group.Shutdown: %v", err)
+	fake.pingErr = nil
+	if err := scheduler.Start(t.Context()); err != nil {
+		t.Fatalf("Start after a failed Start = %v, want nil", err)
 	}
-	if fake.shutdownCalls.Load() != 1 {
-		t.Fatalf("shutdown calls = %d, want 1", fake.shutdownCalls.Load())
+	if err := scheduler.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if err := newScheduler(nil).Start(t.Context()); !errors.Is(err, ErrNilScheduler) {
+		t.Fatalf("nil runtime Start = %v, want ErrNilScheduler", err)
 	}
 }
 
@@ -225,8 +238,10 @@ type fakeSchedulerRuntime struct {
 	started       atomic.Bool
 	shutdownCalls atomic.Int32
 	err           error
-	startedCh     chan struct{}
+	pingErr       error
 }
+
+func (f *fakeSchedulerRuntime) Ping() error { return f.pingErr }
 
 func (f *fakeSchedulerRuntime) Register(spec string, at *hibiken.Task, opts ...hibiken.Option) (string, error) {
 	f.registrations = append(f.registrations, fakeSchedulerRegistration{
@@ -239,10 +254,7 @@ func (f *fakeSchedulerRuntime) Register(spec string, at *hibiken.Task, opts ...h
 
 func (f *fakeSchedulerRuntime) Start() error {
 	f.started.Store(true)
-	if f.startedCh != nil {
-		close(f.startedCh)
-	}
-	return f.err
+	return nil
 }
 
 func (f *fakeSchedulerRuntime) Shutdown() {

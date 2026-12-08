@@ -19,14 +19,13 @@
 //     enqueue.
 //   - Worker processes tasks. Build it with NewRedisWorker, or NewWorker
 //     around an *asynq.Server, register one task.Handler per task.Kind, and
-//     manage it as a lifecycle.Service (Start/Shutdown) or lifecycle.Runner
-//     (Run/Shutdown). asynq.Config.Queues maps each queue the worker reads to
+//     manage it as a lifecycle.Service. asynq.Config.Queues maps each queue the worker reads to
 //     its priority weight and defaults to {"default": 1}: list every
 //     Definition.Queue the worker processes.
 //   - Scheduler enqueues task.Periodic values on their schedules. Build it
 //     with NewRedisScheduler; nil *asynq.SchedulerOpts means asynq defaults.
-//     It implements task.PeriodicRegistrar, lifecycle.Service, and
-//     lifecycle.Runner. Every running scheduler enqueues on every fire, so run
+//     It implements task.PeriodicRegistrar and lifecycle.Service. Every
+//     running scheduler enqueues on every fire, so run
 //     one per deployment, or set WithUnique on each periodic task with a TTL
 //     shorter than its interval, which suppresses a duplicate fire yet lets
 //     the next one through.
@@ -100,14 +99,22 @@
 // # Lifecycle
 //
 // Construction and registration start nothing, and Worker.Register and
-// Scheduler.RegisterPeriodic work before and after Start. Both Worker and
-// Scheduler implement lifecycle.Service and lifecycle.Runner:
+// Scheduler.RegisterPeriodic work before and after Start. Worker and
+// Scheduler are each a lifecycle.Service, not a lifecycle.Runner: asynq's
+// own Start returns once its background loops run, so there is no blocking
+// loop to supervise. Add them to a lifecycle.Group with Add, or call Start
+// and Shutdown from other lifecycle hooks:
 //
-//   - Start checks configuration and lifecycle state, then starts the asynq
-//     background loops; Shutdown stops fetching and waits for running tasks up
-//     to ctx (or asynq's ShutdownTimeout). Shutdown is idempotent.
-//   - Run starts and blocks until Shutdown is called or ctx ends, then drains
-//     and returns nil; it reports startup errors or lifecycle.ErrAlreadyRunning.
+//   - Start pings Redis within ctx, then starts the asynq background loops.
+//     It fails with an error matching ErrUnreachable when Redis does not
+//     answer, so a Group's startup fails instead of leaving a worker that
+//     fetches nothing; a failed Start may be retried.
+//   - Shutdown stops fetching and waits for running tasks up to ctx (or
+//     asynq's ShutdownTimeout). It is idempotent, and Start after it returns
+//     lifecycle.ErrStopped.
+//
+// asynq's loops do not stop on their own after Start, so neither type is a
+// lifecycle.Exiter.
 //
 // Failures after startup surface through asynq hooks:
 // asynq.Config.ErrorHandler for handler errors,

@@ -12,16 +12,17 @@ import (
 
 type schedulerRuntime interface {
 	Register(string, *hibiken.Task, ...hibiken.Option) (string, error)
+	Ping() error
 	Start() error
 	Shutdown()
 }
 
 // Scheduler adapts asynq periodic task scheduling to task.Periodic. It
-// implements task.PeriodicRegistrar, lifecycle.Service, and lifecycle.Runner.
-// Every running Scheduler enqueues on every fire; run one per deployment.
+// implements task.PeriodicRegistrar and lifecycle.Service. Every running
+// Scheduler enqueues on every fire; run one per deployment.
 type Scheduler struct {
 	runtime schedulerRuntime
-	life    runtimeLifecycle
+	svc     service
 
 	mu      sync.Mutex
 	entries map[string]string
@@ -30,7 +31,6 @@ type Scheduler struct {
 var (
 	_ task.PeriodicRegistrar = (*Scheduler)(nil)
 	_ lifecycle.Service      = (*Scheduler)(nil)
-	_ lifecycle.Runner       = (*Scheduler)(nil)
 )
 
 // NewScheduler wraps an asynq scheduler.
@@ -88,36 +88,32 @@ func (s *Scheduler) RegisterPeriodic(periodic task.Periodic) error {
 	return nil
 }
 
-// Start starts the underlying asynq scheduler. It returns ctx.Err() if ctx is
-// already done, ErrNilScheduler, lifecycle.ErrAlreadyRunning,
-// lifecycle.ErrStopped, or the asynq startup error.
+// Start reaches Redis within ctx and starts the underlying asynq scheduler.
+// It returns ctx.Err() if ctx ends first, ErrNilScheduler, an error matching
+// ErrUnreachable when Redis does not answer, lifecycle.ErrAlreadyRunning,
+// lifecycle.ErrStopped after Shutdown, or the asynq startup error. After a
+// failed Start, Start may be called again.
 func (s *Scheduler) Start(ctx context.Context) error {
 	if s.runtime == nil {
 		return ErrNilScheduler
 	}
-	return s.life.start(ctx, s.runtime.Start)
+	return s.svc.startService(ctx, s.asBackend())
 }
 
 // Shutdown stops the underlying asynq scheduler and waits for it to finish.
-// It returns nil when it has stopped, ErrNilScheduler, or ctx.Err() if ctx
-// ends first while asynq keeps stopping in the background. Shutdown is
-// idempotent and drains both Start and Run modes.
+// It returns nil when it has stopped or Start never succeeded,
+// ErrNilScheduler, or ctx.Err() if ctx ends first while asynq keeps stopping
+// in the background. Shutdown is idempotent, and a later Start returns
+// lifecycle.ErrStopped.
 func (s *Scheduler) Shutdown(ctx context.Context) error {
 	if s.runtime == nil {
 		return ErrNilScheduler
 	}
-	return s.life.shutdown(ctx, nil, s.runtime.Shutdown)
+	return s.svc.shutdownService(ctx, s.asBackend())
 }
 
-// Run starts the scheduler, blocks until Shutdown is called or ctx ends, then
-// shuts it down and returns nil. It returns an error when the scheduler cannot
-// start or is already running, and nil at once when Shutdown already ran or
-// ctx is already done.
-func (s *Scheduler) Run(ctx context.Context) error {
-	if s.runtime == nil {
-		return ErrNilScheduler
-	}
-	return s.life.run(ctx, s.runtime.Start, nil, s.runtime.Shutdown)
+func (s *Scheduler) asBackend() backend {
+	return backend{ping: s.runtime.Ping, start: s.runtime.Start, drain: s.runtime.Shutdown}
 }
 
 func scheduleSpec(schedule task.Schedule) (string, error) {

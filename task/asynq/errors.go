@@ -2,8 +2,7 @@ package asynq
 
 import "errors"
 
-// Errors returned by this package for components built around nil asynq
-// values. Compare with errors.Is.
+// Errors returned by this package. Compare with errors.Is.
 var (
 	// ErrNilClient means the Client wraps a nil *asynq.Client.
 	ErrNilClient = errors.New("asynq client is nil")
@@ -13,4 +12,7 @@ var (
 	ErrNilTask = errors.New("asynq task is nil")
 	// ErrNilScheduler means the Scheduler wraps a nil *asynq.Scheduler.
 	ErrNilScheduler = errors.New("asynq scheduler is nil")
+	// ErrUnreachable wraps the error of reaching Redis in Worker.Start or
+	// Scheduler.Start, so a lifecycle supervisor's Start fails.
+	ErrUnreachable = errors.New("asynq redis unreachable")
 )

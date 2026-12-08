@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/go-jimu/components/lifecycle"
 	"github.com/go-jimu/components/task"
 	taskasynq "github.com/go-jimu/contrib/task/asynq"
 	"github.com/hibiken/asynq"
@@ -115,13 +116,13 @@ func ExampleNewRedisWorker() {
 		panic(err)
 	}
 
-	// Lifecycle hooks call worker.Start and worker.Shutdown; Run blocks until
-	// Shutdown is called or ctx ends, then shuts down.
-	ctx, stop := context.WithCancel(context.Background())
-	stop()
-	if err := worker.Run(ctx); err != nil {
+	// Supervise the worker as a lifecycle.Service: Start fails when Redis
+	// does not answer, and Shutdown drains running tasks.
+	group := lifecycle.NewGroup()
+	if err := group.Add("asynq-worker", worker); err != nil {
 		panic(err)
 	}
+	_ = group.Run(context.Background()) // blocks until a signal ends its ctx
 }
 
 // ExampleNewRedisScheduler composes a Scheduler in runtime code; application
@@ -146,9 +147,9 @@ func ExampleNewRedisScheduler() {
 		panic(err)
 	}
 
-	ctx, stop := context.WithCancel(context.Background())
-	stop()
-	if err := scheduler.Run(ctx); err != nil {
+	// Start and Shutdown it like the Worker, such as with lifecycle.Group.Add.
+	if err := scheduler.Start(context.Background()); err != nil {
 		panic(err)
 	}
+	defer func() { _ = scheduler.Shutdown(context.Background()) }()
 }
