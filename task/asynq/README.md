@@ -101,8 +101,8 @@ queue.
 
 ## Logging & Middleware
 
-Wrap handlers with `task.Propagating`, `task.Observing`, `task.Logging`, and
-`task.Recover`, and hand asynq the same logger for its own logs:
+Wrap task handlers with `task.Propagating`, `task.Observing`, `task.Logging`,
+and `task.Recover`, and hand asynq the same logger for its own logs:
 
 ```go
 worker := taskasynq.NewRedisWorker(redisOpt, asynq.Config{

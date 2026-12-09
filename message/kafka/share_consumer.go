@@ -34,7 +34,7 @@ const (
 
 // ShareFailurePolicy decides how each message-level ShareConsumer failure is
 // acknowledged. An unknown ShareAction counts as ShareActionRelease. See
-// "Share groups", "Handlers", and "Shutdown".
+// "Share groups", "Message handlers", and "Shutdown".
 type ShareFailurePolicy interface {
 	Decide(context.Context, Error) ShareAction
 }
@@ -198,7 +198,7 @@ func (c *ShareConsumer) Ready() <-chan struct{} {
 	return c.gate.Ready()
 }
 
-// run polls until stop ends; ctx, the force ctx, bounds the handlers.
+// run polls until stop ends; ctx, the force ctx, bounds the message handlers.
 func (c *ShareConsumer) run(stop, ctx context.Context) error {
 	for {
 		fetches := c.client.PollRecords(stop, c.batchSize())
@@ -329,9 +329,9 @@ func (c *ShareConsumer) processRecord(ctx context.Context, record *kgo.Record) k
 	}
 }
 
-// handlerTimeout bounds the handlers of record by WithHandlerTimeout and by
-// its acquisition deadline, less shareLockMargin. It reports expired when the
-// deadline leaves no time.
+// handlerTimeout bounds the message handlers of record by WithHandlerTimeout
+// and by its acquisition deadline, less shareLockMargin. It reports expired
+// when the deadline leaves no time.
 func (c *ShareConsumer) handlerTimeout(record *kgo.Record) (time.Duration, bool) {
 	timeout := c.cfg.handlerTimeout
 	deadline := c.acquisitionDeadline(record)
@@ -349,7 +349,8 @@ func (c *ShareConsumer) handlerTimeout(record *kgo.Record) (time.Duration, bool)
 }
 
 // batchSize is WithMaxPollRecords, or by default one record per concurrent
-// handler, so no record waits in a batch while its acquisition lock runs.
+// message handler, so no record waits in a batch while its acquisition lock
+// runs.
 func (c *ShareConsumer) batchSize() int {
 	if c.cfg.maxPollRecordsSet {
 		return c.cfg.maxPollRecords

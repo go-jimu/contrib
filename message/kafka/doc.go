@@ -4,7 +4,7 @@
 //
 // # Choosing a consumer
 //
-// Choose by whether the handlers of one key need their messages in order:
+// Choose by whether message handlers need the messages of one key in order:
 //
 //   - In order: Consumer, on a consumer group. One goroutine per partition,
 //     so the partition count bounds concurrency. A FailurePolicy retries a
@@ -21,15 +21,15 @@
 //  1. Build one client with NewClient for each consumer. A Consumer client
 //     needs kgo.ConsumerGroup, kgo.DisableAutoCommit, and
 //     kgo.BlockRebalanceOnPoll; a ShareConsumer client needs kgo.ShareGroup.
-//     Either needs kgo.ConsumeTopics listing the topic of every Kind a handler
-//     subscribes to, the Kind itself by default; a Kind whose topic is
-//     missing is never delivered.
+//     Either needs kgo.ConsumeTopics listing the topic of every Kind a message
+//     handler subscribes to, the Kind itself by default; a Kind whose topic
+//     is missing is never delivered.
 //  2. Build a *message.PayloadRegistry, the publisher, and the consumer with
 //     WithPayloadResolver(registry). The publisher may share the consumer's
 //     client.
 //  3. Hand the publisher, the registry, and the consumer as a
 //     message.Subscriber to the bounded contexts, which register payloads and
-//     subscribe handlers before Run starts; see "Consuming" in package
+//     subscribe message handlers before Run starts; see "Consuming" in package
 //     message.
 //  4. Supervise the consumer as a lifecycle.Runner, such as with
 //     lifecycle.Group.AddRunner or lifecycle.Adapt; see "Readiness". Without
@@ -62,41 +62,41 @@
 // remaining headers. A record decodes only when its Kind is registered; an
 // unregistered Kind fails at StageDecode with message.ErrUnknownKind.
 //
-// # Handlers
+// # Message handlers
 //
-// This contract holds for both consumers. The handlers of one record run in
-// subscription order and stop at the first error or panic. A panic is
+// This contract holds for both consumers. The message handlers of one record
+// run in subscription order and stop at the first error or panic. A panic is
 // recovered as a StageHandle failure whose Err is a *PanicError. Delivery is
-// at least once; see "Handlers" in package message.
+// at least once; see "Message handlers" in package message.
 //
-// Handlers, the FailurePolicy, the ShareFailurePolicy, the Recoverer, and the
-// ErrorObserver are called concurrently: make each safe for concurrent use and
-// quick to return.
+// Message handlers, the FailurePolicy, the ShareFailurePolicy, the Recoverer,
+// and the ErrorObserver are called concurrently: make each safe for
+// concurrent use and quick to return.
 //
-// Handlers receive a ctx with the values of Run's ctx. It ends at the
+// Message handlers receive a ctx with the values of Run's ctx. It ends at the
 // WithHandlerTimeout timeout, when set, or when the stop is forced, so the
-// running handlers finish their work on a graceful stop (see "Shutdown").
+// running ones finish their work on a graceful stop (see "Shutdown").
 // Return promptly when ctx ends: at the timeout the consumer moves on, and a
 // goroutine that ignores ctx keeps running alongside the retry of its record.
 //
-// A handler marks a failure no retry can fix, such as invalid input, by
-// wrapping message.ErrPermanent (see "Failures" in package message) or by
+// A message handler marks a failure no retry can fix, such as invalid input,
+// by wrapping message.ErrPermanent (see "Failures" in package message) or by
 // returning NonRetryable(err). DefaultRetryable turns it down, so RetryPolicy
 // applies OnExhausted at once and ReleaseOrRejectPolicy rejects the record.
 // A custom Retryable, FailurePolicy, or ShareFailurePolicy keeps this promise
-// to handlers by turning down message.ErrPermanent, for example by calling
-// DefaultRetryable.
+// to message handlers by turning down message.ErrPermanent, for example by
+// calling DefaultRetryable.
 //
 // # Tracing and metrics
 //
 // WithPropagator extracts trace metadata from record headers onto each
-// record's ctx, which decoding, the handlers, the policies, the Recoverer,
-// the observers, and the logs use. On Publish it injects the metadata into
-// record headers, leaving the message's own headers and reserved names as
-// they are. WithRecordContext then derives the ctx further, such as to copy
-// what a kgo hook like kotel put on record.Context. Derive the result from
-// ctx and only add values, so Shutdown, a forced stop, and WithHandlerTimeout
-// still apply:
+// record's ctx, which decoding, the message handlers, the policies, the
+// Recoverer, the observers, and the logs use. On Publish it injects the
+// metadata into record headers, leaving the message's own headers and
+// reserved names as they are. WithRecordContext then derives the ctx further,
+// such as to copy what a kgo hook like kotel put on record.Context. Derive the
+// result from ctx and only add values, so Shutdown, a forced stop, and
+// WithHandlerTimeout still apply:
 //
 //	kafka.WithRecordContext(func(ctx context.Context, r *kgo.Record) context.Context {
 //		return trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(r.Context))
@@ -112,16 +112,17 @@
 //	consume  consumer  yes   record key  message ID  yes    yes
 //	recover            yes   record key  message ID  yes    yes
 //
-// consume spans a record's decoding and handlers, continuing the trace
-// WithPropagator extracted; recover spans one Recoverer call. A handler
-// wrapped with message.Observing adds a "handle" operation inside consume.
+// consume spans a record's decoding and message handlers, continuing the
+// trace WithPropagator extracted; recover spans one Recoverer call. A message
+// handler wrapped with message.Observing adds a "handle" operation inside
+// consume.
 //
 // # Consumer failures
 //
-// A decode error (StageDecode), a Kind with no handler (StageUnhandled), and a
-// handler error (StageHandle) are message-level failures. The FailurePolicy
-// passed to NewConsumer decides each one, given Error.Attempt and
-// Error.FirstAttemptAt:
+// A decode error (StageDecode), a Kind with no message handler
+// (StageUnhandled), and a message handler error (StageHandle) are
+// message-level failures. The FailurePolicy passed to NewConsumer decides
+// each one, given Error.Attempt and Error.FirstAttemptAt:
 //
 //   - RetryPolicy retries a failure in place: the record stays uncommitted,
 //     its partition is rewound to it and paused for the WithRetryBackoff
@@ -145,8 +146,9 @@
 //     until a fix is deployed. Alert on consumer lag, and on repeated
 //     StageHandle failures at one offset through the ErrorObserver.
 //
-// DefaultRetryable accepts handler panics and timeouts, which a malformed
-// record repeats on every attempt. Under a large budget, turn panics down:
+// DefaultRetryable accepts message handler panics and timeouts, which a
+// malformed record repeats on every attempt. Under a large budget, turn panics
+// down:
 //
 //	kafka.RetryPolicy(kafka.RetryConfig{
 //		UnlimitedAttempts: true,
@@ -170,7 +172,7 @@
 // record is settled. When it returns an error, the failure is observed at
 // StageRecover, matching ErrRecoverFailed, and the record stays at the head of
 // its partition: after the backoff the Recoverer is called again, without the
-// handlers. Alert on StageRecover, since the partition waits meanwhile.
+// message handlers. Alert on StageRecover, since the partition waits meanwhile.
 // Without a Recoverer a dropped message is lost, and the ErrorObserver sees
 // its Error with Final set.
 //
@@ -179,8 +181,8 @@
 // A batch is the records of one poll, at most WithMaxPollRecords. The
 // Consumer splits a batch by partition and handles the partitions
 // concurrently, each in offset order, until the head of the partition is a
-// record that is not settled. A record is settled when its handlers succeed,
-// or when it is dropped and the Recoverer, if any, returned nil.
+// record that is not settled. A record is settled when its message handlers
+// succeed, or when it is dropped and the Recoverer, if any, returned nil.
 //
 // After the whole batch, the Consumer commits each partition's settled
 // records in one commit, pauses the partitions waiting for a backoff, rewinds
@@ -196,12 +198,13 @@
 //
 // # Share groups
 //
-// The ShareConsumer handles each batch with at most WithConcurrency handlers
-// at once and acknowledges every record before the next poll: accepted when
-// its handlers succeed, otherwise as the ShareFailurePolicy decides. A batch
-// holds one record per handler by default. The broker delivers a released
-// record again, with Error.Attempt, the delivery count, incremented, up to the
-// group's share.delivery.count.limit (5 by default). It archives a rejected or
+// The ShareConsumer handles each batch with at most WithConcurrency message
+// handlers at once and acknowledges every record before the next poll:
+// accepted when its message handlers succeed, otherwise as the
+// ShareFailurePolicy decides. A batch holds one record per message handler by
+// default. The broker delivers a released record again, with Error.Attempt,
+// the delivery count, incremented, up to the group's
+// share.delivery.count.limit (5 by default). It archives a rejected or
 // exhausted record, or writes it to the group's dead-letter topic when it
 // supports KIP-1191 (share.version 2) and the group is configured for one.
 // A release on the last allowed delivery is reported with Error.Final set
@@ -209,12 +212,12 @@
 //
 // The broker locks each delivered record for share.record.lock.duration.ms
 // (30s by default) from the fetch, and delivers it again once the lock
-// expires. The ShareConsumer ends the handlers' ctx a margin before the lock
-// does, and releases a record whose lock has nearly run out without handling
-// it. A record that waits in the client is still locked, so keep the client's
-// fetches small (kgo.ShareMaxRecords, about WithConcurrency) and handlers well
-// within the lock. Set share.auto.offset.reset to earliest on the group to
-// consume records that predate it.
+// expires. The ShareConsumer ends the message handlers' ctx a margin before
+// the lock does, and releases a record whose lock has nearly run out without
+// handling it. A record that waits in the client is still locked, so keep the
+// client's fetches small (kgo.ShareMaxRecords, about WithConcurrency) and
+// message handlers well within the lock. Set share.auto.offset.reset to
+// earliest on the group to consume records that predate it.
 //
 // # Readiness
 //
@@ -240,18 +243,18 @@
 //
 //   - Graceful: Run polls no more. The Consumer stops each partition before
 //     its next record; the ShareConsumer releases the records it has not
-//     started. Running handlers finish, and their records are settled as at
-//     any other time. The Consumer then commits the settled records and
+//     started. Running message handlers finish, and their records are settled
+//     as at any other time. The Consumer then commits the settled records and
 //     rewinds the rest; the ShareConsumer flushes its acknowledgements. Run
 //     returns nil, and then Shutdown returns nil.
-//   - Forced, when Shutdown's ctx ends first: the handlers' ctx is canceled
-//     and Shutdown returns ctx.Err() without waiting for Run. A record whose
-//     handler fails after the force, such as one cut short, is left for
-//     redelivery (the Consumer leaves it uncommitted, the ShareConsumer
-//     releases it) without the policy, the ErrorObserver, or a log. Run
-//     returns nil once its handlers have returned, up to the rest of their
-//     timeout; without WithHandlerTimeout, a handler that ignores ctx holds
-//     Run indefinitely.
+//   - Forced, when Shutdown's ctx ends first: the message handlers' ctx is
+//     canceled and Shutdown returns ctx.Err() without waiting for Run. A
+//     record whose message handler fails after the force, such as one cut
+//     short, is left for redelivery (the Consumer leaves it uncommitted, the
+//     ShareConsumer releases it) without the policy, the ErrorObserver, or a
+//     log. Run returns nil once its message handlers have returned, up to the
+//     rest of their timeout; without WithHandlerTimeout, a message handler
+//     that ignores ctx holds Run indefinitely.
 //
 // Ending Run's ctx starts the same graceful stop, without a deadline. Shutdown
 // before Run makes Run return nil without polling; Shutdown after Run
@@ -261,13 +264,13 @@
 // still completes them.
 //
 // With WithHandlerTimeout set, make Shutdown's ctx outlast it, or a running
-// handler is canceled before its timeout. Treat an error from Run as fatal:
-// stop or restart the process.
+// message handler is canceled before its timeout. Treat an error from Run as
+// fatal: stop or restart the process.
 //
 // # Logging
 //
-// Both consumers log through WithLogger with ctx, so a handler of the logger
-// can add attributes from ctx such as a trace ID. Pass KgoLogger to
+// Both consumers log through WithLogger with ctx, so the logger's slog
+// handler can add attributes from ctx such as a trace ID. Pass KgoLogger to
 // kgo.WithLogger for the franz-go client's own logs.
 //
 // Every message is a constant string; filter on it. Attributes:
@@ -301,8 +304,8 @@
 //     batch_partitions, committed_records, elapsed_ms), "kafka partition
 //     paused", and "kafka partition resumed".
 //
-// A handled message is not logged here; wrap handlers with message.Logging
-// to log each one at Debug.
+// A handled message is not logged here; wrap message handlers with
+// message.Logging to log each one at Debug.
 //
 // # Errors
 //

@@ -27,7 +27,7 @@ type PayloadResolver = message.PayloadResolver
 
 // ErrorObserver sees every consumer failure, retried ones included, for
 // Kafka-specific alerts and metrics; the policies alone decide what happens
-// to the record. See "Handlers" and "Shutdown".
+// to the record. See "Message handlers" and "Shutdown".
 type ErrorObserver func(context.Context, Error)
 
 // Recoverer keeps each record the Consumer's FailurePolicy drops; the Error
@@ -256,11 +256,11 @@ func WithRetryBackoff(backoff retry.Backoff) Option {
 	}
 }
 
-// WithHandlerTimeout bounds how long the handlers of one record run, for both
-// consumers. At the timeout the handlers' ctx is canceled and the record
+// WithHandlerTimeout bounds how long the message handlers of one record run,
+// for both consumers. At the timeout their ctx is canceled and the record
 // fails at StageHandle with an error matching ErrHandlerTimeout. 0 or less,
-// the default, sets no timeout. See "Handlers", and for sizing it, "Consumer
-// offsets and rebalances" and "Share groups".
+// the default, sets no timeout. See "Message handlers", and for sizing it,
+// "Consumer offsets and rebalances" and "Share groups".
 func WithHandlerTimeout(timeout time.Duration) Option {
 	return func(cfg *config) {
 		cfg.handlerTimeout = timeout

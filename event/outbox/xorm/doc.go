@@ -29,11 +29,12 @@
 // fits last_error even in tables an earlier release created as TEXT, where a
 // longer cause fails with MySQL error 1406.
 //
-// Record IDs, handlers, and lease owners compare byte for byte, in the
-// utf8mb4_0900_bin collation. Record IDs hold 64 characters, and handlers
-// and lease owners 191. A longer value, or one that is not valid UTF-8,
-// fails with ErrInvalidKey before it reaches MySQL, which would cut excess
-// trailing spaces even in strict mode, and invalid UTF-8 outside it.
+// Record IDs, must-run event handler names, and lease owners compare byte
+// for byte, in the utf8mb4_0900_bin collation. Record IDs hold 64
+// characters, and the other two 191. A longer value, or one that is not
+// valid UTF-8, fails with ErrInvalidKey before it reaches MySQL, which would
+// cut excess trailing spaces even in strict mode, and invalid UTF-8 outside
+// it.
 //
 // # Transactions
 //

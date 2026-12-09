@@ -20,10 +20,10 @@ const (
 	// unmarshal.
 	StageDecode Stage = "decode"
 	// StageUnhandled is a decoded message whose Kind has no subscribed
-	// handler; Err matches message.ErrUnhandledKind.
+	// message handler; Err matches message.ErrUnhandledKind.
 	StageUnhandled Stage = "unhandled"
-	// StageHandle is an error returned by a message.Handler, or a handler
-	// panic recovered as a *PanicError.
+	// StageHandle is an error returned by a message.Handler, or a message
+	// handler panic recovered as a *PanicError.
 	StageHandle Stage = "handle"
 	// StageRecover is an error returned by the Recoverer; Err matches
 	// ErrRecoverFailed. See "Recoverer".
@@ -85,7 +85,7 @@ var (
 	// ErrStopped wraps the failure for which the FailurePolicy chose
 	// FailureActionStop. Run returns it.
 	ErrStopped = errors.New("consumer stopped by failure policy")
-	// ErrHandlerTimeout means a handler did not return within the
+	// ErrHandlerTimeout means a message handler did not return within the
 	// WithHandlerTimeout duration, a StageHandle failure.
 	ErrHandlerTimeout = errors.New("message handler timed out")
 	// ErrNonRetryable matches an error wrapped with NonRetryable.
@@ -97,14 +97,14 @@ var (
 	ErrUnreachable = errors.New("kafka brokers unreachable")
 	// ErrCommitFailed wraps an offset commit failure. Run returns it.
 	ErrCommitFailed = errors.New("commit failed")
-	// ErrHandlerPanic matches a *PanicError, a recovered handler panic.
+	// ErrHandlerPanic matches a *PanicError, a recovered message handler panic.
 	ErrHandlerPanic = errors.New("message handler panicked")
 )
 
-// PanicError is the Error.Err of a recovered handler panic: Value is what
-// the handler passed to panic, and Stack the goroutine stack at the panic. It
-// matches ErrHandlerPanic and, when Value is an error, that error too. Error
-// omits the stack.
+// PanicError is the Error.Err of a recovered message handler panic: Value
+// is what the message handler passed to panic, and Stack the goroutine stack
+// at the panic. It matches ErrHandlerPanic and, when Value is an error, that
+// error too. Error omits the stack.
 type PanicError struct {
 	Value any
 	Stack []byte
@@ -125,7 +125,7 @@ func (e *PanicError) Unwrap() []error {
 
 // NonRetryable marks err as a failure a retry cannot fix. The result matches
 // ErrNonRetryable, message.ErrPermanent, and err; NonRetryable(nil) returns
-// nil. See "Handlers".
+// nil. See "Message handlers".
 func NonRetryable(err error) error {
 	if err == nil {
 		return nil
