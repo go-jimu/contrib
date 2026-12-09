@@ -51,7 +51,7 @@
 //     decode error: HandlerRouter wraps it with asynq.SkipRetry too, and
 //     asynq archives the task at once.
 //   - Handle panics: asynq recovers and retries as for an error. Wrap the
-//     handler with task.Recover to get an error matching task.ErrPanic.
+//     task handler with task.Recover to get an error matching task.ErrPanic.
 //
 // Archived tasks stay in Redis until asynq trims the archive (at 10,000 tasks
 // or after 90 days) or an operator deletes or runs them with asynq tooling.
@@ -95,7 +95,7 @@
 //     is idempotent.
 //
 // Failures after startup surface through asynq hooks:
-// asynq.Config.ErrorHandler for handler errors,
+// asynq.Config.ErrorHandler for task handler errors,
 // asynq.Config.HealthCheckFunc for Redis connectivity, and
 // asynq.SchedulerOpts.PostEnqueueFunc for periodic enqueue outcomes.
 //
@@ -106,10 +106,11 @@
 //
 // Wire both log sources to one *slog.Logger:
 //
-//   - Handler outcomes: wrap each handler with task.Logging, as "Middleware"
-//     in package task shows. The worker supplies the retry count and MaxRetry
-//     it needs to log a retried failure at Warn and a final one at Error, so
-//     asynq.Config.ErrorHandler needs no log; use it for metrics or alerts.
+//   - Task handler outcomes: wrap each task handler with task.Logging, as
+//     "Middleware" in package task shows. The worker supplies the retry count
+//     and MaxRetry it needs to log a retried failure at Warn and a final one
+//     at Error, so asynq.Config.ErrorHandler needs no log; use it for metrics
+//     or alerts.
 //   - asynq's own logs, such as Redis connection errors, shutdown progress,
 //     and scheduler activity: set asynq.Config.Logger and
 //     asynq.SchedulerOpts.Logger to NewLogger(logger). asynq.Config.LogLevel,

@@ -25,7 +25,7 @@ const (
 
 // FailurePolicy decides each message-level Consumer failure. An unknown
 // FailureAction counts as FailureActionDrop. See "Consumer failures",
-// "Handlers", and "Shutdown".
+// "Message handlers", and "Shutdown".
 type FailurePolicy interface {
 	Decide(context.Context, Error) FailureAction
 }
@@ -59,7 +59,7 @@ type RetryConfig struct {
 	// Error.FirstAttemptAt: a failure after it gets OnExhausted.
 	MaxElapsed time.Duration
 	// Retryable reports whether a failure may be retried; nil means
-	// DefaultRetryable. See "Handlers" for the errors it turns down.
+	// DefaultRetryable. See "Message handlers" for the errors it turns down.
 	Retryable func(Error) bool
 	// OnExhausted is the action for a failure that is not retryable or has
 	// used the budget: FailureActionDrop (the zero value) or
@@ -70,7 +70,7 @@ type RetryConfig struct {
 // DefaultRetryable accepts StageHandle failures, ErrHandlerTimeout and
 // ErrHandlerPanic included, unless the error matches ErrNonRetryable or
 // message.ErrPermanent. It turns down decode and unhandled failures, which
-// the same bytes and handlers repeat.
+// the same bytes and message handlers repeat.
 func DefaultRetryable(failure Error) bool {
 	return failure.Stage == StageHandle &&
 		!errors.Is(failure.Err, ErrNonRetryable) &&

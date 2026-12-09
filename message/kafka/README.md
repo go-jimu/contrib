@@ -5,11 +5,11 @@ Kafka provider for `github.com/go-jimu/components/message`, built on
 
 The contracts live in the package documentation, which `go doc -all
 github.com/go-jimu/contrib/message/kafka` prints: choosing between `Consumer`
-and `ShareConsumer`, runtime composition, the record mapping, the handler
-contract, Consumer failures and the `Recoverer`, offsets and rebalances, share
-groups, shutdown, and error identities. This README walks through complete
-programs; `example_test.go` runs the policy outcomes and compiles the
-composition.
+and `ShareConsumer`, runtime composition, the record mapping, the message
+handler contract, Consumer failures and the `Recoverer`, offsets and
+rebalances, share groups, shutdown, and error identities. This README walks
+through complete programs; `example_test.go` runs the policy outcomes and
+compiles the composition.
 
 ## Install
 
@@ -140,7 +140,7 @@ func run(ctx context.Context) error {
 		return err // the consumer cannot continue
 	case <-ctx.Done():
 	}
-	// Running handlers finish and are committed; past the deadline they are
+	// Running message handlers finish and are committed; past the deadline they are
 	// canceled and their records redelivered later.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -149,13 +149,13 @@ func run(ctx context.Context) error {
 }
 ```
 
-`Run`'s own ctx is not the way to stop it: ending it cancels running
+`Run`'s own ctx is not the way to stop it: ending it cancels running message
 handlers at once. `Shutdown` stops polling and lets them finish first.
 
-`RetryPolicy` retries a handler failure in place, after a backoff, keeping the
-partition's order, and drops the record after 3 attempts. `MaxAttempts`,
-`UnlimitedAttempts`, and `MaxElapsed` size that budget; see "Consumer
-failures" in the package documentation before picking one.
+`RetryPolicy` retries a message handler failure in place, after a backoff,
+keeping the partition's order, and drops the record after 3 attempts.
+`MaxAttempts`, `UnlimitedAttempts`, and `MaxElapsed` size that budget; see
+"Consumer failures" in the package documentation before picking one.
 
 Upgrading from v0.5: the default retry backoff gained full jitter. v0.5 waited
 1s, 2s, 4s, … up to 1m; v1 waits a random time between 0 and each of those
@@ -164,11 +164,11 @@ with `retry.JitterNone` to keep the v0.5 delays.
 
 ## Failed messages
 
-The consumer publishes no retry or dead-letter records. A handler marks a
-failure a retry cannot fix by wrapping `message.ErrPermanent` (keeping
-application handlers free of provider imports). To keep the records
-the policy drops, set a `Recoverer`; the offset is committed only after it
-succeeds:
+The consumer publishes no retry or dead-letter records. A message handler
+marks a failure a retry cannot fix by wrapping `message.ErrPermanent`
+(keeping application message handlers free of provider imports). To keep the
+records the policy drops, set a `Recoverer`; the offset is committed only
+after it succeeds:
 
 ```go
 consumer, err := kafka.NewConsumer(

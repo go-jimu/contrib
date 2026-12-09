@@ -15,7 +15,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// dispatcher decodes records and runs their handlers; Consumer and
+// dispatcher decodes records and runs their message handlers; Consumer and
 // ShareConsumer share it.
 type dispatcher struct {
 	cfg    config
@@ -28,8 +28,8 @@ func newDispatcher(cfg config) dispatcher {
 }
 
 // Subscribe registers handler with a message.Router, returning the errors of
-// message.Router.Subscribe. Subscribe every handler before Run starts: a
-// record whose Kind has no handler fails at StageUnhandled.
+// message.Router.Subscribe. Subscribe every message handler before Run
+// starts: a record whose Kind has no message handler fails at StageUnhandled.
 func (d *dispatcher) Subscribe(handler message.Handler) error {
 	return d.router.Subscribe(handler)
 }
@@ -128,8 +128,8 @@ func outcomeForRetryFailure(err error) observe.Outcome {
 	return observe.OutcomeRetried
 }
 
-// dispatch decodes record and runs its handlers within timeout, on a ctx
-// derived from recordCtx; ctx, Run's force ctx, tells a forced stop apart.
+// dispatch decodes record and runs its message handlers within timeout, on a
+// ctx derived from recordCtx; ctx, Run's force ctx, tells a forced stop apart.
 func (d *dispatcher) dispatch(ctx, recordCtx context.Context, record *kgo.Record, timeout time.Duration) (message.Message, Stage, error) {
 	msg, err := recordToMessage(record, d.cfg)
 	if err != nil {
@@ -148,10 +148,10 @@ func (d *dispatcher) observe(ctx context.Context, failure Error) {
 	}
 }
 
-// handle routes msg to its handlers on a ctx derived from recordCtx, bounded
-// by timeout when it is positive. ctx is Run's force ctx. When ctx ends first,
-// it still waits for the handlers to return, up to the rest of the timeout,
-// so that Run returns after them.
+// handle routes msg to its message handlers on a ctx derived from recordCtx,
+// bounded by timeout when it is positive. ctx is Run's force ctx. When ctx
+// ends first, it still waits for the message handlers to return, up to the
+// rest of the timeout, so that Run returns after them.
 func (d *dispatcher) handle(ctx, recordCtx context.Context, record *kgo.Record, msg message.Message, timeout time.Duration) error {
 	if timeout <= 0 {
 		return d.callHandlers(recordCtx, msg)
@@ -191,8 +191,8 @@ func (d *dispatcher) handle(ctx, recordCtx context.Context, record *kgo.Record, 
 	}
 }
 
-// timeoutError marks err as a timeout when the handlers failed because their
-// timeout, not a forced stop, ended.
+// timeoutError marks err as a timeout when the message handlers failed
+// because their timeout, not a forced stop, ended.
 func timeoutError(ctx, handlerCtx context.Context, timeout time.Duration, err error) error {
 	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(handlerCtx), ErrHandlerTimeout) && !errors.Is(err, ErrHandlerTimeout) {
 		return fmt.Errorf("%w after %s: %w", ErrHandlerTimeout, timeout, err)
@@ -233,8 +233,8 @@ func (d *dispatcher) logStillRunning(ctx context.Context, msg string, record *kg
 	d.log.LogAttrs(ctx, slog.LevelWarn, msg, attrs...)
 }
 
-// callHandlers recovers a handler panic as a *PanicError, so it follows the
-// failure policy instead of ending the process.
+// callHandlers recovers a message handler panic as a *PanicError, so it
+// follows the failure policy instead of ending the process.
 func (d *dispatcher) callHandlers(ctx context.Context, msg message.Message) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

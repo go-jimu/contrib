@@ -22,7 +22,7 @@ var (
 	_ hibiken.Handler = (*HandlerRouter)(nil)
 )
 
-// NewHandlerRouter returns a HandlerRouter with no handlers.
+// NewHandlerRouter returns a HandlerRouter with no task handlers.
 func NewHandlerRouter() *HandlerRouter {
 	return newHandlerRouter(defaultExecutionMetadataSource())
 }
@@ -40,8 +40,9 @@ func (r *HandlerRouter) Register(handler task.Handler) error {
 }
 
 // ProcessTask converts at, stores task.ExecutionInfo in ctx, and runs the
-// handler for its kind. It returns the handler's error, task.ErrUnhandledKind,
-// or ErrNilTask. See "Mapping" and "Processing outcomes".
+// task handler for its kind. It returns the task handler's error,
+// task.ErrUnhandledKind, or ErrNilTask. See "Mapping" and
+// "Processing outcomes".
 func (r *HandlerRouter) ProcessTask(ctx context.Context, at *hibiken.Task) error {
 	if ctx == nil {
 		ctx = context.Background()

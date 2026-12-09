@@ -269,9 +269,9 @@ func (c *Consumer) Ready() <-chan struct{} {
 }
 
 // pollOnce handles one poll and reports whether stop has ended; ctx, the
-// force ctx, bounds the handlers. It lets the group rebalance only after the
-// batch is committed and rewound. processBatch rewinds the records polled
-// after stop ended.
+// force ctx, bounds the message handlers. It lets the group rebalance only
+// after the batch is committed and rewound. processBatch rewinds the records
+// polled after stop ended.
 func (c *Consumer) pollOnce(stop, ctx context.Context, timers *resumeTracker) (bool, error) {
 	fetches := c.client.PollRecords(stop, c.cfg.maxPollRecords)
 	defer c.client.AllowRebalance()
